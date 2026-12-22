@@ -1,0 +1,114 @@
+import type { EvalBatch, Profile, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
+
+export type TicketCard = {
+  id: string;
+  title: string;
+  customer: string;
+  stake: string;
+};
+
+async function readError(response: Response) {
+  try {
+    const body = (await response.json()) as { error?: string };
+    return body.error || response.statusText;
+  } catch {
+    return response.statusText;
+  }
+}
+
+export async function getTickets() {
+  const response = await fetch("/api/tickets");
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<TicketCard[]>;
+}
+
+export async function getTicket(id: string) {
+  const response = await fetch(`/api/tickets/${id}`);
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<TicketDetail>;
+}
+
+export async function getTools() {
+  const response = await fetch("/api/tools");
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<{ tools: ToolSpec[]; writes: { key: string; result: Record<string, unknown> }[] }>;
+}
+
+export async function getEvals() {
+  const response = await fetch("/api/evals");
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<{ cases: TicketCard[]; batch: EvalBatch | null }>;
+}
+
+export async function runEvals() {
+  const response = await fetch("/api/evals", { method: "POST" });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<EvalBatch>;
+}
+
+export async function saveVote(input: { batchId: string; caseId: string; vote: "left" | "same" | "right"; note: string }) {
+  const response = await fetch("/api/votes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<EvalBatch>;
+}
+
+export async function getSettings() {
+  const response = await fetch("/api/settings");
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<SettingsView>;
+}
+
+export async function saveSettings(input: { baseUrl: string; model: string; apiKey: string }) {
+  const response = await fetch("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<SettingsView>;
+}
+
+export async function streamRun(
+  ticketId: string,
+  profile: Profile,
+  onEvent: (event: string, data: unknown) => void,
+  signal: AbortSignal,
+) {
+  const response = await fetch("/api/runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ticketId, profile }),
+    signal,
+  });
+  if (!response.ok || !response.body) throw new Error(await readError(response));
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const chunks = buffer.split("\n\n");
+    buffer = chunks.pop() ?? "";
+    for (const chunk of chunks) {
+      let event = "message";
+      let data = "";
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (!data) continue;
+      onEvent(event, JSON.parse(data) as unknown);
+    }
+  }
+}
+
+export function issuesFrom(events: TraceEvent[], type: "draft" | "reply" | "revise" | "critique") {
+  const event = [...events].reverse().find((item) => item.type === type);
+  const payload = event?.payload as { issues?: { span: string; label: string; type: string }[]; text?: string } | undefined;
+  return { event, issues: payload?.issues ?? [], text: payload?.text ?? event?.detail ?? "" };
+}

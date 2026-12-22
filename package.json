@@ -1,0 +1,31 @@
+{
+  "name": "keel",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"tsx watch --clear-screen=false src/server/index.ts\" \"vite\"",
+    "start": "tsx src/server/index.ts",
+    "test": "tsx --test --test-concurrency=1 src/server/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "ajv": "^8.17.1",
+    "hono": "^4.7.6",
+    "@hono/node-server": "^1.14.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-router-dom": "^7.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2"
+  }
+}

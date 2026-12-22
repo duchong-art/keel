@@ -1,0 +1,35 @@
+import { NavLink, Route, Routes } from "react-router-dom";
+import { EvalPage } from "./pages/EvalPage";
+import { MethodPage } from "./pages/MethodPage";
+import { RunPage } from "./pages/RunPage";
+import { ToolsPage } from "./pages/ToolsPage";
+
+export function App() {
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="mark">K</span>
+          <div>
+            <strong>Keel</strong>
+            <small>玻璃盒 Agent 工作台</small>
+          </div>
+        </div>
+        <nav>
+          <NavLink to="/" end>
+            运行
+          </NavLink>
+          <NavLink to="/evals">评测</NavLink>
+          <NavLink to="/tools">工具</NavLink>
+          <NavLink to="/method">怎么讲</NavLink>
+        </nav>
+      </header>
+      <Routes>
+        <Route path="/" element={<RunPage />} />
+        <Route path="/evals" element={<EvalPage />} />
+        <Route path="/tools" element={<ToolsPage />} />
+        <Route path="/method" element={<MethodPage />} />
+      </Routes>
+    </div>
+  );
+}
