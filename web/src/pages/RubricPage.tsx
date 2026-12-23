@@ -45,14 +45,21 @@ export function RubricPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<RescoreReport | null>(null);
-  const [rescoreTarget, setRescoreTarget] = useState("");
 
   useEffect(() => {
     getRubrics()
       .then((data) => {
         setRubrics(data.rubrics);
-        setSelected((current) => current || data.rubrics[0]?.id || "");
-        setRescoreTarget((current) => current || data.rubrics[0]?.id || "");
+        const saved = data.rubrics.find((item) => item.id === sessionStorage.getItem("keel-rubric-selected"))?.id;
+        setSelected((current) => current || saved || data.rubrics[0]?.id || "");
+        const cached = sessionStorage.getItem("keel-rubric-report");
+        if (cached) {
+          try {
+            setReport(JSON.parse(cached) as RescoreReport);
+          } catch {
+            sessionStorage.removeItem("keel-rubric-report");
+          }
+        }
       })
       .catch((reason: Error) => setError(reason.message));
   }, []);
@@ -77,8 +84,11 @@ export function RubricPage() {
       const parsed = JSON.parse(text) as unknown;
       const data = await createRubric(parsed);
       setRubrics(data.rubrics);
-      setSelected(data.rubrics[0]?.id ?? "");
+      const newest = data.rubrics[0]?.id ?? "";
+      setSelected(newest);
+      sessionStorage.setItem("keel-rubric-selected", newest);
       setEditing(false);
+      if (report && newest) void doRescore(newest);
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -86,16 +96,24 @@ export function RubricPage() {
     }
   }
 
-  async function runRescore() {
+  async function doRescore(rubricId: string) {
     setBusy(true);
     setError("");
     try {
-      setReport(await rescore({ rubricId: rescoreTarget }));
+      const next = await rescore({ rubricId });
+      setReport(next);
+      sessionStorage.setItem("keel-rubric-report", JSON.stringify(next));
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
       setBusy(false);
     }
+  }
+
+  function pickVersion(id: string) {
+    setSelected(id);
+    sessionStorage.setItem("keel-rubric-selected", id);
+    if (report) void doRescore(id);
   }
 
   return (
@@ -134,7 +152,7 @@ export function RubricPage() {
               <button
                 key={item.id}
                 className={item.id === current?.id ? "case-row active" : "case-row"}
-                onClick={() => setSelected(item.id)}
+                onClick={() => pickVersion(item.id)}
               >
                 <span>v{item.version}</span>
                 <strong>{item.name}</strong>
@@ -170,17 +188,10 @@ export function RubricPage() {
               </div>
             ))}
             <div className="rescore">
-              <h3>重算最新批次（不动原数据，纯对比）</h3>
+              <h3>重算最新批次（按当前选中版本，不动原数据纯对比）</h3>
               <div className="rescore-controls">
-                <select value={rescoreTarget} onChange={(event) => setRescoreTarget(event.target.value)}>
-                  {rubrics.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      v{item.version} · {item.name}
-                    </option>
-                  ))}
-                </select>
-                <button className="primary" onClick={runRescore} disabled={busy || !rescoreTarget}>
-                  {busy ? "重算中" : "用该版本重算"}
+                <button className="primary" onClick={() => current && doRescore(current.id)} disabled={busy || !current}>
+                  {busy ? "重算中" : `用 v${current?.version ?? ""} 重算`}
                 </button>
               </div>
               {report && (

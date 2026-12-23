@@ -17,18 +17,25 @@ export function EvalPage() {
   const [rubricId, setRubricId] = useState("");
 
   useEffect(() => {
-    getEvals()
-      .then((data) => {
-        setCases(data.cases);
-        setBatch(data.batch);
-      })
-      .catch((reason: Error) => setError(reason.message));
-    getRubrics()
-      .then((data) => {
-        setRubrics(data.rubrics);
-        setRubricId(data.rubrics[0]?.id ?? "");
-      })
-      .catch(() => {});
+    Promise.all([
+      getEvals().catch((reason: Error) => {
+        setError(reason.message);
+        return null;
+      }),
+      getRubrics().catch(() => null),
+    ]).then(([evalData, rubData]) => {
+      if (evalData) {
+        setCases(evalData.cases);
+        setBatch(evalData.batch);
+      }
+      if (rubData) {
+        const list = rubData.rubrics;
+        setRubrics(list);
+        const saved = list.find((item) => item.id === localStorage.getItem("keel-eval-rubric"))?.id;
+        const batchRubric = list.find((item) => item.id === evalData?.batch?.rubric?.id)?.id;
+        setRubricId(saved ?? batchRubric ?? list[0]?.id ?? "");
+      }
+    });
   }, []);
 
   const current = cases.find((item) => item.id === selected);
@@ -113,7 +120,14 @@ export function EvalPage() {
           {rubrics.length > 0 && (
             <label className="rubric-pick">
               <span>按此规则跑</span>
-              <select value={rubricId} onChange={(event) => setRubricId(event.target.value)} disabled={busy}>
+              <select
+                value={rubricId}
+                onChange={(event) => {
+                  setRubricId(event.target.value);
+                  localStorage.setItem("keel-eval-rubric", event.target.value);
+                }}
+                disabled={busy}
+              >
                 {rubrics.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name} v{item.version}

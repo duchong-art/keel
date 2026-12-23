@@ -857,7 +857,7 @@ main {
 .lede {
   color: var(--ink-dim);
   font-size: 15.5px;
-  max-width: 720px;
+  max-width: 1040px;
 }
 
 .doc h2 {
@@ -1484,4 +1484,10 @@ main {
 .rubric-pick select:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+/* 排版：避免词组中间断行的丑换行（Chrome 117+，其余引擎自动忽略） */
+p,
+li {
+  text-wrap: pretty;
 }
