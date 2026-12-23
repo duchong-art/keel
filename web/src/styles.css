@@ -570,10 +570,13 @@ button {
 /* ---------- eval page ---------- */
 
 .eval {
-  padding: 26px 28px 48px;
-  max-width: 1240px;
+  padding: 22px 28px 24px;
+  max-width: 1680px;
   margin: 0 auto;
   width: 100%;
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 64px);
 }
 
 .eval-head {
@@ -595,7 +598,9 @@ button {
   display: grid;
   grid-template-columns: 330px minmax(0, 1fr);
   gap: 22px;
-  align-items: start;
+  align-items: stretch;
+  flex: 1;
+  min-height: 0;
 }
 
 .case-table {
@@ -608,6 +613,8 @@ button {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .case-search {
@@ -699,6 +706,8 @@ button {
   border: 1px solid var(--line-soft);
   border-radius: 16px;
   padding: 22px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .stake {
@@ -1024,6 +1033,15 @@ button {
   .workspace,
   .eval-grid {
     grid-template-columns: 1fr;
+  }
+
+  .eval {
+    height: auto;
+  }
+
+  .case-col,
+  .compare {
+    overflow: visible;
   }
 
   .rail {
