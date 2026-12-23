@@ -7,9 +7,9 @@ function freshDb() {
   const db = new DatabaseSync(":memory:");
   ensureGold(db);
   db.exec(`
-    CREATE TABLE eval_batches (id TEXT PRIMARY KEY, created_at TEXT, rubric_id TEXT);
+    CREATE TABLE eval_batches (id TEXT PRIMARY KEY, created_at TEXT, rubric_id TEXT, suite TEXT NOT NULL DEFAULT 'keel');
     CREATE TABLE eval_results (id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id TEXT, case_id TEXT, profile TEXT, scores TEXT);
-    INSERT INTO eval_batches (id, created_at, rubric_id) VALUES ('b1', '2026-12-23T10:00:00.000Z', NULL);
+    INSERT INTO eval_batches (id, created_at, rubric_id, suite) VALUES ('b1', '2026-12-23T10:00:00.000Z', NULL, 'keel');
   `);
   return db;
 }

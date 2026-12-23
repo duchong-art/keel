@@ -1,4 +1,4 @@
-import type { CalibrationReport, CaseHit, EvalBatch, GoldLabel, Profile, PromptVersion, RescoreReport, Rubric, Scores, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
+import type { CalibrationReport, CaseHit, EvalBatch, GoldLabel, Profile, ProfileId, PromptVersion, RescoreReport, Rubric, Scores, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
 
 export type TicketCard = {
   id: string;
@@ -159,7 +159,7 @@ export async function getGold() {
   return response.json() as Promise<{ gold: GoldLabel[] }>;
 }
 
-export async function saveGold(input: { caseId: string; profile: Profile; scores: Scores; note: string }) {
+export async function saveGold(input: { caseId: string; profile: ProfileId; scores: Scores; note: string }) {
   const response = await fetch("/api/gold", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -169,7 +169,7 @@ export async function saveGold(input: { caseId: string; profile: Profile; scores
   return response.json() as Promise<{ gold: GoldLabel[] }>;
 }
 
-export async function deleteGold(caseId: string, profile: Profile) {
+export async function deleteGold(caseId: string, profile: ProfileId) {
   const response = await fetch(`/api/gold/${caseId}/${profile}`, { method: "DELETE" });
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<{ gold: GoldLabel[] }>;

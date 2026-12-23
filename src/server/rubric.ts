@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
   Issue,
-  Profile,
+  ProfileId,
+  RubricMetrics,
   RescoreReport,
   RescoreRow,
   Rubric,
@@ -10,17 +11,20 @@ import type {
   RubricLevel,
   RubricPredicate,
   RubricSummary,
-  RunMetrics,
   Scores,
   Severity,
+  SuiteKey,
+  SuiteSpec,
 } from "../shared/types.js";
 import { scriptById } from "./cases.js";
+import { DEFAULT_SUITE, KEEL_SUITE, TILLER_BUILTIN_RUBRIC, TILLER_SUITE, suiteByKey, suiteOr } from "./suites.js";
 
-export const BUILTIN_ISSUE_TYPES = ["unsupported_claim", "instruction_violation"] as const;
-const METRIC_KEYS = ["toolFailures", "validationFailures", "timeouts", "idempotentHits", "repairs"] as const;
+export const BUILTIN_ISSUE_TYPES = KEEL_SUITE.issueTypes;
+const METRIC_KEYS = KEEL_SUITE.metrics;
 
 export const BUILTIN_RUBRIC: Rubric = {
   id: "rb_builtin_v1",
+  suite: DEFAULT_SUITE,
   name: "默认三维",
   version: 1,
   severity: { unsupported_claim: "L2", instruction_violation: "L1" },
@@ -62,11 +66,12 @@ export const BUILTIN_RUBRIC: Rubric = {
   createdAt: "",
 };
 
-type RubricDraft = { name: string; severity: Record<string, Severity>; dimensions: RubricDimension[] };
+type RubricDraft = { name: string; suite: SuiteKey; severity: Record<string, Severity>; dimensions: RubricDimension[] };
 
 function toRow(rubric: Rubric) {
   return {
     id: rubric.id,
+    suite: rubric.suite,
     name: rubric.name,
     version: rubric.version,
     payload: JSON.stringify({ severity: rubric.severity, dimensions: rubric.dimensions }),
@@ -74,27 +79,36 @@ function toRow(rubric: Rubric) {
   };
 }
 
-function fromRow(row: { id: string; name: string; version: number; payload: string; created_at: string }): Rubric {
+function fromRow(row: { id: string; suite: string; name: string; version: number; payload: string; created_at: string }): Rubric {
   const parsed = JSON.parse(row.payload) as { severity: Record<string, Severity>; dimensions: RubricDimension[] };
-  return { id: row.id, name: row.name, version: row.version, createdAt: row.created_at, ...parsed };
+  return { id: row.id, suite: row.suite, name: row.name, version: row.version, createdAt: row.created_at, ...parsed };
 }
 
 export function ensureRubrics(db: DatabaseSync) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS rubrics (
       id TEXT PRIMARY KEY,
+      suite TEXT NOT NULL DEFAULT 'keel',
       name TEXT NOT NULL,
       version INTEGER NOT NULL,
       payload TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
   `);
-  const count = db.prepare(`SELECT COUNT(*) AS count FROM rubrics`).get() as { count: number };
+  const cols = db.prepare(`PRAGMA table_info(rubrics)`).all() as { name: string }[];
+  if (!cols.some((item) => item.name === "suite")) db.exec(`ALTER TABLE rubrics ADD COLUMN suite TEXT NOT NULL DEFAULT 'keel'`);
+  db.exec(`CREATE INDEX IF NOT EXISTS rubrics_suite_version ON rubrics (suite, version DESC)`);
+  seedRubric(db, BUILTIN_RUBRIC);
+  seedRubric(db, TILLER_BUILTIN_RUBRIC);
+}
+
+function seedRubric(db: DatabaseSync, seed: Rubric) {
+  const count = db.prepare(`SELECT COUNT(*) AS count FROM rubrics WHERE suite = ?`).get(seed.suite) as { count: number };
   if (count.count > 0) return;
-  const seed: Rubric = { ...BUILTIN_RUBRIC, createdAt: new Date().toISOString() };
-  const row = toRow(seed);
-  db.prepare(`INSERT INTO rubrics (id, name, version, payload, created_at) VALUES (?, ?, ?, ?, ?)`).run(
+  const row = toRow({ ...seed, createdAt: new Date().toISOString() });
+  db.prepare(`INSERT INTO rubrics (id, suite, name, version, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)`).run(
     row.id,
+    row.suite,
     row.name,
     row.version,
     row.payload,
@@ -102,34 +116,37 @@ export function ensureRubrics(db: DatabaseSync) {
   );
 }
 
-export function listRubrics(db: DatabaseSync): Rubric[] {
+export function listRubrics(db: DatabaseSync, suite: SuiteKey = DEFAULT_SUITE): Rubric[] {
   const rows = db
-    .prepare(`SELECT id, name, version, payload, created_at FROM rubrics ORDER BY version DESC`)
-    .all() as { id: string; name: string; version: number; payload: string; created_at: string }[];
+    .prepare(`SELECT id, suite, name, version, payload, created_at FROM rubrics WHERE suite = ? ORDER BY version DESC`)
+    .all(suite) as { id: string; suite: string; name: string; version: number; payload: string; created_at: string }[];
   return rows.map(fromRow);
 }
 
-export function rubricById(db: DatabaseSync, id: string): Rubric | null {
+export function rubricById(db: DatabaseSync, id: string, suite?: SuiteKey): Rubric | null {
   const row = db
-    .prepare(`SELECT id, name, version, payload, created_at FROM rubrics WHERE id = ?`)
-    .get(id) as { id: string; name: string; version: number; payload: string; created_at: string } | undefined;
-  return row ? fromRow(row) : null;
+    .prepare(`SELECT id, suite, name, version, payload, created_at FROM rubrics WHERE id = ?`)
+    .get(id) as { id: string; suite: string; name: string; version: number; payload: string; created_at: string } | undefined;
+  if (!row) return null;
+  if (suite && row.suite !== suite) return null;
+  return fromRow(row);
 }
 
-export function activeRubric(db: DatabaseSync): Rubric {
-  return listRubrics(db)[0] ?? BUILTIN_RUBRIC;
+export function activeRubric(db: DatabaseSync, suite: SuiteKey = DEFAULT_SUITE): Rubric {
+  return listRubrics(db, suite)[0] ?? (suite === TILLER_SUITE.key ? TILLER_BUILTIN_RUBRIC : BUILTIN_RUBRIC);
 }
 
 export function summarize(rubric: Rubric): RubricSummary {
   return {
     id: rubric.id,
+    suite: rubric.suite,
     name: rubric.name,
     version: rubric.version,
     dimensions: rubric.dimensions.map((dimension) => ({ key: dimension.key, label: dimension.label })),
   };
 }
 
-function validatePredicate(pred: unknown, path: string, errors: string[]) {
+function validatePredicate(pred: unknown, path: string, errors: string[], suite: SuiteSpec) {
   if (typeof pred !== "object" || pred === null) {
     errors.push(`${path}: 判定条件必须是对象`);
     return;
@@ -141,16 +158,16 @@ function validatePredicate(pred: unknown, path: string, errors: string[]) {
     case "noMissingRequiredTools":
       break;
     case "metric": {
-      if (!METRIC_KEYS.includes(value.metric as (typeof METRIC_KEYS)[number])) {
-        errors.push(`${path}: 未知指标 ${String(value.metric)}，可用 ${METRIC_KEYS.join("/")}`);
+      if (!suite.metrics.includes(String(value.metric))) {
+        errors.push(`${path}: ${suite.key} 场景不认指标 ${String(value.metric)}，可用 ${suite.metrics.join("/")}`);
       }
       if (!["eq", "lte", "gte"].includes(String(value.op))) errors.push(`${path}: op 必须是 eq/lte/gte`);
       if (typeof value.value !== "number" || value.value < 0) errors.push(`${path}: value 必须是非负数字`);
       break;
     }
     case "issueCount": {
-      if (![...BUILTIN_ISSUE_TYPES, "any"].includes(String(value.issueType))) {
-        errors.push(`${path}: issueType 必须是 ${BUILTIN_ISSUE_TYPES.join("/")} 或 any`);
+      if (![...suite.issueTypes, "any"].includes(String(value.issueType))) {
+        errors.push(`${path}: issueType 必须是 ${suite.issueTypes.join("/")} 或 any`);
       }
       if (value.severity !== undefined && !["L1", "L2"].includes(String(value.severity))) {
         errors.push(`${path}: severity 只能是 L1 或 L2`);
@@ -164,7 +181,7 @@ function validatePredicate(pred: unknown, path: string, errors: string[]) {
         errors.push(`${path}: all 需要非空的 of 数组`);
         return;
       }
-      value.of.forEach((item, index) => validatePredicate(item, `${path}.of[${index}]`, errors));
+      value.of.forEach((item, index) => validatePredicate(item, `${path}.of[${index}]`, errors, suite));
       break;
     }
     default:
@@ -176,6 +193,8 @@ export function validateRubric(input: unknown): { draft?: RubricDraft; errors: s
   const errors: string[] = [];
   if (typeof input !== "object" || input === null) return { errors: ["rubric 必须是对象"] };
   const value = input as Record<string, unknown>;
+  const suite = suiteByKey(value.suite ?? DEFAULT_SUITE);
+  if (!suite) return { errors: [`未知评测场景 ${String(value.suite)}`] };
   const name = typeof value.name === "string" ? value.name.trim() : "";
   if (!name || name.length > 40) errors.push("name 必须是 1-40 字的版本名");
 
@@ -184,7 +203,7 @@ export function validateRubric(input: unknown): { draft?: RubricDraft; errors: s
   if (typeof rawSeverity !== "object" || rawSeverity === null) {
     errors.push("severity 必须给出每种失效类型的严重度");
   } else {
-    for (const type of BUILTIN_ISSUE_TYPES) {
+    for (const type of suite.issueTypes) {
       const level = (rawSeverity as Record<string, unknown>)[type];
       if (level !== "L1" && level !== "L2") errors.push(`severity.${type} 必须是 L1 或 L2`);
       else severity[type] = level;
@@ -230,7 +249,7 @@ export function validateRubric(input: unknown): { draft?: RubricDraft; errors: s
           scores.add(score);
         }
         if (typeof level.note !== "string" || !level.note.trim()) errors.push(`${levelWhere}.note 必须写明判定标准`);
-        validatePredicate(level.when, `${levelWhere}.when`, errors);
+        validatePredicate(level.when, `${levelWhere}.when`, errors, suite);
         levels.push(level as RubricDimension["levels"][number]);
       });
       const last = levels[levels.length - 1] as { when?: RubricPredicate } | undefined;
@@ -240,15 +259,17 @@ export function validateRubric(input: unknown): { draft?: RubricDraft; errors: s
   }
 
   if (errors.length) return { errors };
-  return { draft: { name, severity, dimensions }, errors };
+  return { draft: { name, suite: suite.key, severity, dimensions }, errors };
 }
 
 export function saveRubric(db: DatabaseSync, input: unknown): { rubric?: Rubric; errors: string[] } {
   const { draft, errors } = validateRubric(input);
   if (!draft) return { errors };
-  const maxVersion = (db.prepare(`SELECT MAX(version) AS version FROM rubrics`).get() as { version: number | null }).version ?? 0;
+  const maxVersion = (db.prepare(`SELECT MAX(version) AS version FROM rubrics WHERE suite = ?`).get(draft.suite) as { version: number | null })
+    .version ?? 0;
   const rubric: Rubric = {
     id: `rb_${randomUUID().slice(0, 8)}`,
+    suite: draft.suite,
     name: draft.name,
     version: maxVersion + 1,
     severity: draft.severity,
@@ -256,8 +277,9 @@ export function saveRubric(db: DatabaseSync, input: unknown): { rubric?: Rubric;
     createdAt: new Date().toISOString(),
   };
   const row = toRow(rubric);
-  db.prepare(`INSERT INTO rubrics (id, name, version, payload, created_at) VALUES (?, ?, ?, ?, ?)`).run(
+  db.prepare(`INSERT INTO rubrics (id, suite, name, version, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)`).run(
     row.id,
+    row.suite,
     row.name,
     row.version,
     row.payload,
@@ -269,7 +291,7 @@ export function saveRubric(db: DatabaseSync, input: unknown): { rubric?: Rubric;
 type PredicateContext = {
   reply: string;
   missing: boolean;
-  metrics: RunMetrics;
+  metrics: RubricMetrics;
   issues: Issue[];
   severityOf: (type: string) => Severity;
 };
@@ -283,7 +305,8 @@ function holds(pred: RubricPredicate, ctx: PredicateContext): boolean {
     case "noMissingRequiredTools":
       return !ctx.missing;
     case "metric": {
-      const actual = ctx.metrics[pred.metric];
+      // 场景词表之外的键按 0 处理：同一份 DSL 要在 Keel / Tiller 两套指标上求值。
+      const actual = Number(ctx.metrics?.[pred.metric] ?? 0);
       if (pred.op === "eq") return actual === pred.value;
       if (pred.op === "lte") return actual <= pred.value;
       return actual >= pred.value;
@@ -305,10 +328,13 @@ function holds(pred: RubricPredicate, ctx: PredicateContext): boolean {
 
 export function evaluate(
   rubric: Rubric,
-  input: { reply: string; requiredTools: string[]; metrics: RunMetrics },
+  input: { reply: string; requiredTools?: string[]; metrics: RubricMetrics; issues?: Issue[] },
 ): { scores: Scores; tags: string[] } {
-  const missing = input.requiredTools.filter((tool) => !input.metrics.toolsUsed.includes(tool));
-  const issues = input.metrics.finalIssues;
+  const suite = suiteOr(rubric.suite);
+  const toolsUsed = Array.isArray(input.metrics?.toolsUsed) ? (input.metrics.toolsUsed as string[]) : [];
+  const required = suite.hasRequiredTools ? (input.requiredTools ?? []) : [];
+  const missing = required.filter((tool) => !toolsUsed.includes(tool));
+  const issues = input.issues ?? (Array.isArray(input.metrics?.finalIssues) ? (input.metrics.finalIssues as Issue[]) : []);
   const severityOf = (type: string): Severity => rubric.severity[type] ?? "L2";
   const ctx: PredicateContext = { reply: input.reply, missing: missing.length > 0, metrics: input.metrics, issues, severityOf };
 
@@ -318,18 +344,18 @@ export function evaluate(
     scores[dimension.key] = level?.score ?? 0;
   }
 
-  const prefix = (type: string) => (severityOf(type) === "L1" ? "L1·" : "");
-  const tags = [
-    ...new Set([
-      ...(issues.some((issue) => issue.type === "unsupported_claim") ? [`${prefix("unsupported_claim")}无证据承诺`] : []),
-      ...(issues.some((issue) => issue.type === "instruction_violation") ? [`${prefix("instruction_violation")}指令违背`] : []),
-      ...(input.metrics.toolFailures ? ["工具失败"] : []),
-      ...(missing.length ? ["工具缺失"] : []),
-      ...(input.metrics.repairs ? ["参数修复"] : []),
-      ...(input.metrics.idempotentHits ? ["幂等折叠"] : []),
-    ]),
-  ];
-  return { scores, tags: tags.length ? tags : ["通过"] };
+  const hits = new Set<string>();
+  for (const rule of suite.tagRules) {
+    if (rule.kind === "issue") {
+      if (!issues.some((issue) => issue.type === rule.issueType)) continue;
+      hits.add(rule.l1Prefix && severityOf(rule.issueType) === "L1" ? `L1·${rule.label}` : rule.label);
+    } else if (rule.kind === "metric") {
+      if (Number(input.metrics?.[rule.metric] ?? 0) > 0) hits.add(rule.label);
+    } else if (rule.kind === "missingTools") {
+      if (missing.length) hits.add(rule.label);
+    }
+  }
+  return { scores, tags: hits.size ? [...hits] : ["通过"] };
 }
 
 export function rescoreBatch(db: DatabaseSync, batchId: string, rubric: Rubric): RescoreReport {
@@ -340,7 +366,7 @@ export function rescoreBatch(db: DatabaseSync, batchId: string, rubric: Rubric):
     )
     .all(batchId) as {
     case_id: string;
-    profile: Profile;
+    profile: ProfileId;
     reply: string;
     metrics: string;
     scores: string;
@@ -369,11 +395,13 @@ export function rescoreBatch(db: DatabaseSync, batchId: string, rubric: Rubric):
     }
     const requiredTools = row.required_tools
       ? (JSON.parse(row.required_tools) as string[])
-      : scriptById(row.case_id)?.requiredTools ?? [];
+      : rubric.suite === DEFAULT_SUITE
+        ? (scriptById(row.case_id)?.requiredTools ?? [])
+        : [];
     const scored = evaluate(rubric, {
       reply: row.reply,
       requiredTools,
-      metrics: JSON.parse(row.metrics) as RunMetrics,
+      metrics: JSON.parse(row.metrics) as RubricMetrics,
     });
     const sum = (scores: Scores) => Object.values(scores).reduce((acc, item) => acc + item, 0);
     const delta = sum(scored.scores) - sum(oldScores);
@@ -390,7 +418,7 @@ export function rescoreBatch(db: DatabaseSync, batchId: string, rubric: Rubric):
   });
 
   return {
-    rubric: { id: rubric.id, name: rubric.name, version: rubric.version },
+    rubric: { id: rubric.id, suite: rubric.suite, name: rubric.name, version: rubric.version },
     rows: result,
     summary: {
       total: result.length,

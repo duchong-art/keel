@@ -1,10 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { CaseHit, Profile } from "../shared/types.js";
+import type { CaseHit, ProfileId } from "../shared/types.js";
 
 export type CaseDoc = {
   batchId: string;
   caseId: string;
-  profile: Profile;
+  profile: ProfileId;
   title: string;
   tags: string[];
   reply: string;
@@ -14,7 +14,7 @@ export type CaseDoc = {
 type RawRow = {
   batch_id: string;
   case_id: string;
-  profile: Profile;
+  profile: ProfileId;
   title: string;
   tags: string;
   snippet?: string;

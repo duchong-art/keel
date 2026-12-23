@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
-import type { BatchStats, EvalResult, Profile, PromptRef, RubricSummary, RunMetrics, RunSummary, ScoreOverride, Scores, Ticket, TraceEvent } from "../shared/types.js";
+import type { BatchStats, EvalResult, Profile, ProfileId, PromptRef, RubricSummary, RunMetrics, RunSummary, ScoreOverride, Scores, Ticket, TraceEvent } from "../shared/types.js";
 import { scripts } from "./fixtures.js";
 import { countCases, ensureCaseIndex, indexCase } from "./search.js";
 
@@ -64,6 +64,8 @@ addColumn("eval_results", "override_reason", "TEXT");
 addColumn("eval_results", "override_at", "TEXT");
 addColumn("eval_batches", "stats", "TEXT");
 addColumn("runs", "prompt", "TEXT");
+addColumn("eval_batches", "suite", "TEXT NOT NULL DEFAULT 'keel'");
+addColumn("eval_batches", "label", "TEXT");
 
 export function saveRun(run: RunSummary, events: TraceEvent[]) {
   db.prepare(
@@ -127,7 +129,7 @@ export function saveEvalResult(input: {
   batchId: string;
   caseId: string;
   title: string;
-  profile: Profile;
+  profile: ProfileId;
   model: string;
   reply: string;
   draft: string;
@@ -166,7 +168,7 @@ export function backfillCaseIndex() {
   if (countCases(db) > 0) return;
   const rows = db
     .prepare(`SELECT batch_id, case_id, profile, reply, draft, tags FROM eval_results ORDER BY id ASC`)
-    .all() as { batch_id: string; case_id: string; profile: Profile; reply: string; draft: string; tags: string }[];
+    .all() as { batch_id: string; case_id: string; profile: ProfileId; reply: string; draft: string; tags: string }[];
   for (const row of rows) {
     indexCase(db, {
       batchId: row.batch_id,
@@ -180,23 +182,30 @@ export function backfillCaseIndex() {
   }
 }
 
-export function createBatch(id: string, createdAt: string, rubricId: string, stats: BatchStats) {
-  db.prepare(`INSERT INTO eval_batches (id, created_at, rubric_id, stats) VALUES (?, ?, ?, ?)`).run(id, createdAt, rubricId, JSON.stringify(stats));
+export function createBatch(id: string, createdAt: string, rubricId: string, stats: BatchStats, suite = "keel", label = "") {
+  db.prepare(`INSERT INTO eval_batches (id, created_at, rubric_id, stats, suite, label) VALUES (?, ?, ?, ?, ?, ?)`).run(
+    id,
+    createdAt,
+    rubricId,
+    JSON.stringify(stats),
+    suite,
+    label,
+  );
 }
 
-export function latestBatch() {
+export function latestBatch(suite = "keel") {
   const batch = db
-    .prepare(`SELECT id, created_at, rubric_id, stats FROM eval_batches ORDER BY created_at DESC LIMIT 1`)
-    .get() as { id: string; created_at: string; rubric_id: string | null; stats: string | null } | undefined;
+    .prepare(`SELECT id, created_at, rubric_id, stats, suite, label FROM eval_batches WHERE suite = ? ORDER BY created_at DESC LIMIT 1`)
+    .get(suite) as { id: string; created_at: string; rubric_id: string | null; stats: string | null; suite: string; label: string | null } | undefined;
   if (!batch) return null;
   let rubric: RubricSummary | null = null;
   if (batch.rubric_id) {
-    const row = db.prepare(`SELECT id, name, version, payload FROM rubrics WHERE id = ?`).get(batch.rubric_id) as
-      | { id: string; name: string; version: number; payload: string }
+    const row = db.prepare(`SELECT id, suite, name, version, payload FROM rubrics WHERE id = ?`).get(batch.rubric_id) as
+      | { id: string; suite: string; name: string; version: number; payload: string }
       | undefined;
     if (row) {
       const parsed = JSON.parse(row.payload) as { dimensions: { key: string; label: string }[] };
-      rubric = { id: row.id, name: row.name, version: row.version, dimensions: parsed.dimensions };
+      rubric = { id: row.id, suite: row.suite, name: row.name, version: row.version, dimensions: parsed.dimensions };
     }
   }
   const results = db
@@ -207,7 +216,7 @@ export function latestBatch() {
     .all(batch.id) as {
     id: number;
     case_id: string;
-    profile: Profile;
+    profile: ProfileId;
     model: string;
     reply: string;
     draft: string;
@@ -223,6 +232,8 @@ export function latestBatch() {
     .all(batch.id) as { case_id: string; vote: "left" | "same" | "right"; note: string }[];
   return {
     id: batch.id,
+    suite: batch.suite,
+    label: batch.label ?? "",
     createdAt: batch.created_at,
     rubric,
     stats: batch.stats ? (JSON.parse(batch.stats) as BatchStats) : null,
@@ -248,7 +259,7 @@ export function latestBatch() {
   };
 }
 
-export function setScoreOverride(input: { batchId: string; caseId: string; profile: Profile; scores: Scores | null; reason: string }): number {
+export function setScoreOverride(input: { batchId: string; caseId: string; profile: ProfileId; scores: Scores | null; reason: string }): number {
   const result = db
     .prepare(
       `UPDATE eval_results

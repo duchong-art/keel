@@ -78,7 +78,7 @@ export function EvalPage() {
     }
   }
 
-  async function markGold(input: { caseId: string; profile: "strict" | "loose" | "live"; scores: Scores; note: string }): Promise<boolean> {
+  async function markGold(input: { caseId: string; profile: string; scores: Scores; note: string }): Promise<boolean> {
     setBusy(true);
     setError("");
     try {
@@ -256,7 +256,7 @@ function ResultCard({
   dims: { key: string; label: string }[];
   busy: boolean;
   onOverride: (input: { caseId: string; profile: string; scores?: Record<string, number>; reason?: string; clear?: boolean }) => void;
-  onGold: (input: { caseId: string; profile: "strict" | "loose" | "live"; scores: Scores; note: string }) => Promise<boolean>;
+  onGold: (input: { caseId: string; profile: string; scores: Scores; note: string }) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Record<string, number>>({});

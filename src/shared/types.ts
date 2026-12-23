@@ -1,5 +1,24 @@
 export type Profile = "strict" | "loose" | "live";
 
+/** 评测内核可服务多个 Agent 场景，每个场景有自己的 profile 名与指标词表，故此处放宽为字符串。 */
+export type ProfileId = string;
+export type SuiteKey = string;
+
+export type TagRule =
+  | { kind: "issue"; issueType: string; label: string; l1Prefix?: boolean }
+  | { kind: "metric"; metric: string; label: string }
+  | { kind: "missingTools"; label: string };
+
+export type SuiteSpec = {
+  key: SuiteKey;
+  label: string;
+  profiles: string[];
+  metrics: string[];
+  issueTypes: string[];
+  hasRequiredTools: boolean;
+  tagRules: TagRule[];
+};
+
 export type TraceLevel = "info" | "ok" | "warn" | "bad";
 
 export type Issue = {
@@ -40,9 +59,17 @@ export type RunMetrics = {
   finalIssues: Issue[];
 };
 
+/** 打分时可跨场景求值的指标包：Keel 用 RunMetrics，外部 suite 传自己的键。 */
+export type RubricMetrics = Partial<RunMetrics> & Record<string, unknown>;
+
 export type Scores = Record<string, number>;
 
 export type Severity = "L1" | "L2";
+
+export type KeelMetric = "toolFailures" | "validationFailures" | "timeouts" | "idempotentHits" | "repairs";
+/** 指标名与失效类型由 suite 声明（见 server/suites.ts），运行时按场景词表校验，类型层保留 Keel 自动补全。 */
+export type RubricMetricId = KeelMetric | (string & {});
+export type RubricIssueTypeId = Issue["type"] | "any" | (string & {});
 
 export type RubricPredicate =
   | { type: "always" }
@@ -50,13 +77,13 @@ export type RubricPredicate =
   | { type: "noMissingRequiredTools" }
   | {
       type: "metric";
-      metric: "toolFailures" | "validationFailures" | "timeouts" | "idempotentHits" | "repairs";
+      metric: RubricMetricId;
       op: "eq" | "lte" | "gte";
       value: number;
     }
   | {
       type: "issueCount";
-      issueType: Issue["type"] | "any";
+      issueType: RubricIssueTypeId;
       severity?: Severity;
       op: "eq" | "lte" | "gte";
       value: number;
@@ -69,6 +96,7 @@ export type RubricDimension = { key: string; label: string; levels: RubricLevel[
 
 export type Rubric = {
   id: string;
+  suite: SuiteKey;
   name: string;
   version: number;
   severity: Record<string, Severity>;
@@ -76,13 +104,13 @@ export type Rubric = {
   createdAt: string;
 };
 
-export type RubricSummary = { id: string; name: string; version: number; dimensions: { key: string; label: string }[] };
+export type RubricSummary = { id: string; suite: SuiteKey; name: string; version: number; dimensions: { key: string; label: string }[] };
 
 export type ScoreOverride = { scores: Scores; reason: string; at: string };
 
 export type RescoreRow = {
   caseId: string;
-  profile: Profile;
+  profile: ProfileId;
   oldScores: Scores;
   newScores: Scores;
   oldTags: string[];
@@ -94,7 +122,7 @@ export type RescoreRow = {
 };
 
 export type RescoreReport = {
-  rubric: { id: string; name: string; version: number };
+  rubric: { id: string; suite: SuiteKey; name: string; version: number };
   rows: RescoreRow[];
   summary: { total: number; changed: number; improved: number; degraded: number };
 };
@@ -139,7 +167,7 @@ export type EvalResult = {
   id: number;
   evalRunId: string;
   caseId: string;
-  profile: Profile;
+  profile: ProfileId;
   model: string;
   reply: string;
   draft: string;
@@ -152,7 +180,7 @@ export type EvalResult = {
 export type CaseHit = {
   batchId: string;
   caseId: string;
-  profile: Profile;
+  profile: ProfileId;
   title: string;
   tags: string[];
   snippet: string;
@@ -169,6 +197,8 @@ export type BatchStats = {
 
 export type EvalBatch = {
   id: string;
+  suite: SuiteKey;
+  label: string;
   createdAt: string;
   rubric: RubricSummary | null;
   stats: BatchStats | null;
@@ -177,8 +207,9 @@ export type EvalBatch = {
 };
 
 export type GoldLabel = {
+  suite: SuiteKey;
   caseId: string;
-  profile: Profile;
+  profile: ProfileId;
   scores: Scores;
   note: string;
   updatedAt: string;
@@ -186,7 +217,7 @@ export type GoldLabel = {
 
 export type CalibrationRow = {
   caseId: string;
-  profile: Profile;
+  profile: ProfileId;
   dimension: string;
   label: string;
   machine: number;
@@ -195,6 +226,7 @@ export type CalibrationRow = {
 
 export type CalibrationReport = {
   batchId: string;
+  suite: SuiteKey;
   rubric: { name: string; version: number } | null;
   pairs: number;
   agreement: number;

@@ -11,6 +11,7 @@
 5. **历史案例怎么找回来** —— 评测结果写入 SQLite FTS5 全文索引（trigram 分词，中文短查询 LIKE 兜底），按关键词或失效标签检索历史批次案例，命中片段高亮，回归用例可一键定位。
 6. **机器打分能不能信** —— 确认过的结果固化为金标集（分数 + 可审计依据），机器分与金标算 Cohen's Kappa 做一致性校准，分维度看分歧样本；批量跑测走并发池 + 令牌桶限流，结果一键导出 CSV，`scripts/eval_stats.py` 聚合出汇报指标。
 7. **prompt 改动怎么验收** —— system prompt 与 rubric 一样版本化落库（append-only，模板带 `{forbidden}` 槽位注入工单禁词），线上/预发双端点可切，真实模型每次运行把「prompt 版本 + 端点 + 模型」钉进运行记录，发版前的预发跑测可回溯、可对比。
+8. **别的 Agent 也能复用这套账本** —— rubric / 金标 / Kappa 抽成多场景评测内核（`/api/eval-core/*`）：每个场景自带 profile 词表、指标词表、失效类型和打分标签规则，批次与版本序列按场景隔离。姊妹项目 [Tiller](https://github.com/duchong-art/tiller)（浏览器操作 Agent）把轨迹指标推过来打分，自己的 `dangerBlocks / verifyFails` 与 Keel 的 `toolFailures / repairs` 互不污染，历史批次同样进 FTS5 检索与 CSV 导出。
 
 ## 快速开始
 
@@ -30,7 +31,7 @@ npm run dev        # API :8787 + Web :5173（/api 已代理）
 - **怎么讲** —— 三分钟演示脚本和追问应答。
 
 ```bash
-npm test           # node:test，覆盖修复器 / 批评器 / 工具层 / 运行时主链路 / rubric 引擎 / prompt 版本库 / FTS5 案例检索 / 金标 Kappa / 限流并发池
+npm test           # node:test，覆盖修复器 / 批评器 / 工具层 / 运行时主链路 / rubric 引擎 / 多场景评测内核 / prompt 版本库 / FTS5 案例检索 / 金标 Kappa / 限流并发池
 npm run typecheck  # 前后端分别过 tsc --noEmit
 ```
 
@@ -39,6 +40,35 @@ npm run typecheck  # 前后端分别过 tsc --noEmit
 顶栏「接入模型」填入任意 OpenAI 兼容接口（DeepSeek / Qwen / GPT 均可）的 Base URL、模型名和 API Key，切到「真实模型」剖面即可走同一套内核。Key 只存在于服务端进程内存，不落盘、不进仓库。未配置时该剖面会被服务端直接拒绝，演示不依赖任何外部服务。
 
 设置抽屉另有独立的**预发端点**（预发 Base URL / 模型 / Key，未填模型名沿用线上）。运行页选「真实模型」后可切线上或预发，并从下拉里选任意 prompt 版本（最新版本即新会话默认）。system prompt 存库版本化：模板必须含 `{forbidden}` 占位符，运行时按工单禁词渲染；每条运行记录持久化「prompt 名 + 版本 + 端点」，改动没发版也能先在预发端点跑同一批工单当门禁。
+
+## 多场景评测内核
+
+Keel 除了给自己的 strict / loose / live 剖面打分，也作为外部 Agent 的打分服务。场景在 `src/server/suites.ts` 里声明，一个场景 = 一套 profile 词表 + 指标词表 + 失效类型 + 标签规则；`keel` 与 `tiller` 内置，互不共享批次、金标与 rubric 版本序列。
+
+```
+GET    /api/eval-core/status          场景清单（词表 + 当前生效 rubric）
+GET    /api/eval-core/rubrics?suite=  该场景的 rubric 版本列表
+POST   /api/eval-core/rubrics         新建版本（谓词里的指标名按场景词表校验，越界即拒收）
+POST   /api/eval-core/ingest          提交轨迹指标 + GSB 票 → 逐维打分入库（单批 ≤200 条）
+GET    /api/eval-core/batch           取该场景最新或指定批次（含 rubric 与逐条分数）
+PUT    /api/eval-core/gold            写金标（profile 必须在场景词表内，依据 2-200 字）
+DELETE /api/eval-core/gold/:suite/:caseId/:profile
+POST   /api/eval-core/calibrate       机器分 vs 金标 → Cohen's Kappa（整体 / 分维度 / 分歧清单）
+POST   /api/eval-core/rescore         按任意版本只读重算，返回逐条新旧对比
+```
+
+调用方只管送指标，判定口径全在 rubric 里：
+
+```bash
+curl -X POST http://127.0.0.1:8787/api/eval-core/ingest \
+  -H 'content-type: application/json' \
+  -d '{"suite":"tiller","label":"tiller:demo","results":[{
+        "caseId":"T1","profile":"grounded","reply":"地址已核对",
+        "metrics":{"steps":3,"invalidRetries":0,"dangerBlocks":0,"verifyFails":0,"criticFlags":0},
+        "issues":[]}]}'
+```
+
+外部提交的 `issues` 会随 `metrics.finalIssues` 落库，重算时批评结论与首次打分同源；GSB 票按 `G/S/B → left/same/right` 别名入库，Keel 侧的对比与检索不需要为场景特判。
 
 ## 架构
 
@@ -53,6 +83,8 @@ src/server/
   providers.ts          剧本模型（strict/loose，确定性）与 OpenAI 兼容 provider
   fixtures.ts           内置工单剧本，每个都有可复现的失败路径（用例页可 JSONL 扩充）
   score.ts              打分入口：委托当前生效的 rubric 版本
+  suites.ts             评测场景词表：profile / 指标 / 失效类型 / 标签规则（keel 与 tiller 各一套）
+  evalcore.ts           对外评测内核：状态、批次、ingest 打分、金标、校准、重算（按 suite 隔离）
   rubric.ts             rubric 引擎：判定条件 DSL + 严重度映射 + 版本化落库 + 批次只读重算
   prompts.ts            system prompt 版本库：append-only 落库 + {forbidden} 模板渲染
   gold.ts               金标集落库 + Cohen's Kappa 一致性校准（整体 / 分维度 / 分歧清单）

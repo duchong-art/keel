@@ -12,6 +12,19 @@ import { TokenBucket, rateLimitedPool } from "./queue.js";
 import { calibrate, deleteGold, ensureGold, listGold, upsertGold, validateGold } from "./gold.js";
 import { activeRubric, ensureRubrics, listRubrics, rescoreBatch, rubricById, saveRubric } from "./rubric.js";
 import { activePrompt, ensurePrompts, listPrompts, promptById, savePrompt } from "./prompts.js";
+import {
+  coreStatus,
+  dropSuiteGold,
+  ingestBatch,
+  postSuiteRubric,
+  putSuiteGold,
+  runCalibration,
+  runRescore,
+  suiteBatch,
+  suiteGold,
+  type IngestReq,
+} from "./evalcore.js";
+import { suiteByKey } from "./suites.js";
 import { searchCases } from "./search.js";
 import { scoreRun } from "./score.js";
 import { resolveEndpoint, settingsView, updateSettings, type Env } from "./settings.js";
@@ -181,6 +194,71 @@ app.post("/api/calibration", async (c) => {
   if (!report) return c.json({ error: "批次不存在" }, 404);
   if (!report.pairs) return c.json({ error: "金标集为空或与该批次无交集，先在评测页标金标" }, 400);
   return c.json(report);
+});
+
+// ---------- 评测内核对外通道：其他 Agent 场景（如 Tiller）把结果推过来打分 ----------
+
+app.get("/api/eval-core/status", (c) => c.json(coreStatus()));
+
+app.get("/api/eval-core/rubrics", (c) => {
+  const suite = c.req.query("suite") ?? "keel";
+  const spec = suiteByKey(suite);
+  if (!spec) return c.json({ error: `未知评测场景 ${suite}` }, 400);
+  return c.json({ suite: spec.key, rubrics: listRubrics(db, spec.key) });
+});
+
+app.post("/api/eval-core/rubrics", async (c) => {
+  const out = postSuiteRubric(await c.req.json<unknown>());
+  if (out.failure) return c.json(out.failure, 400);
+  return c.json({ rubrics: out.rubrics });
+});
+
+app.post("/api/eval-core/ingest", async (c) => {
+  const body = await c.req.json<IngestReq>().catch(() => null);
+  if (!body) return c.json({ error: "请求体必须是 JSON" }, 400);
+  const out = ingestBatch(body);
+  if (out.failure) return c.json(out.failure, 400);
+  return c.json({ batch: out.batch, scored: out.scored });
+});
+
+app.get("/api/eval-core/batch", (c) => {
+  const suite = c.req.query("suite") ?? "keel";
+  if (!suiteByKey(suite)) return c.json({ error: `未知评测场景 ${suite}` }, 400);
+  const batch = suiteBatch(suite, c.req.query("batchId") || undefined);
+  if (!batch) return c.json({ error: "该场景还没有批次" }, 404);
+  return c.json({ batch });
+});
+
+app.get("/api/eval-core/gold", (c) => {
+  const out = suiteGold(c.req.query("suite") ?? "keel");
+  if (out.failure) return c.json(out.failure, 400);
+  return c.json({ gold: out.gold });
+});
+
+app.put("/api/eval-core/gold", async (c) => {
+  const out = putSuiteGold(await c.req.json<unknown>());
+  if (out.failure) return c.json(out.failure, 400);
+  return c.json({ gold: out.gold });
+});
+
+app.delete("/api/eval-core/gold/:suite/:caseId/:profile", (c) => {
+  const out = dropSuiteGold(c.req.param("caseId"), c.req.param("profile"), c.req.param("suite"));
+  if (out.failure) return c.json(out.failure, 404);
+  return c.json({ gold: out.gold });
+});
+
+app.post("/api/eval-core/calibrate", async (c) => {
+  const body = await c.req.json<{ suite?: string; batchId?: string }>().catch(() => ({} as { suite?: string; batchId?: string }));
+  const out = runCalibration(body);
+  if (out.failure) return c.json(out.failure, 400);
+  return c.json(out.report);
+});
+
+app.post("/api/eval-core/rescore", async (c) => {
+  const body = await c.req.json<{ suite?: string; batchId?: string; rubricId?: string }>().catch(() => ({} as { suite?: string; batchId?: string; rubricId?: string }));
+  const out = runRescore(body);
+  if (out.failure) return c.json(out.failure, 400);
+  return c.json(out.report);
 });
 
 app.get("/api/cases/search", (c) => {

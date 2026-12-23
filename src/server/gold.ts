@@ -1,35 +1,62 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { CalibrationReport, CalibrationRow, GoldLabel, Profile, Scores } from "../shared/types.js";
+import type { CalibrationReport, CalibrationRow, GoldLabel, ProfileId, Scores, SuiteKey } from "../shared/types.js";
+import { DEFAULT_SUITE, suiteOr } from "./suites.js";
 
+/**
+ * 金标按 (suite, case_id, profile) 定位。老库的主键没有 suite 维度，
+ * SQLite 不能直接改主键，这里做一次性重建并把历史数据归到 keel 场景。
+ */
 export function ensureGold(db: DatabaseSync) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS gold_labels (
+      suite TEXT NOT NULL DEFAULT 'keel',
       case_id TEXT NOT NULL,
       profile TEXT NOT NULL,
       scores TEXT NOT NULL,
       note TEXT NOT NULL,
       updated_at TEXT NOT NULL,
-      PRIMARY KEY (case_id, profile)
+      PRIMARY KEY (suite, case_id, profile)
     );
+  `);
+  const cols = db.prepare(`PRAGMA table_info(gold_labels)`).all() as { name: string }[];
+  if (cols.some((item) => item.name === "suite")) return;
+  db.exec(`
+    CREATE TABLE gold_labels_rebuild (
+      suite TEXT NOT NULL DEFAULT 'keel',
+      case_id TEXT NOT NULL,
+      profile TEXT NOT NULL,
+      scores TEXT NOT NULL,
+      note TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (suite, case_id, profile)
+    );
+    INSERT INTO gold_labels_rebuild (suite, case_id, profile, scores, note, updated_at)
+      SELECT 'keel', case_id, profile, scores, note, updated_at FROM gold_labels;
+    DROP TABLE gold_labels;
+    ALTER TABLE gold_labels_rebuild RENAME TO gold_labels;
   `);
 }
 
-export function upsertGold(db: DatabaseSync, input: { caseId: string; profile: Profile; scores: Scores; note: string }) {
+export function upsertGold(db: DatabaseSync, input: { suite?: SuiteKey; caseId: string; profile: ProfileId; scores: Scores; note: string }) {
+  const suite = input.suite ?? DEFAULT_SUITE;
   db.prepare(
-    `INSERT INTO gold_labels (case_id, profile, scores, note, updated_at) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(case_id, profile) DO UPDATE SET scores = excluded.scores, note = excluded.note, updated_at = excluded.updated_at`,
-  ).run(input.caseId, input.profile, JSON.stringify(input.scores), input.note, new Date().toISOString());
+    `INSERT INTO gold_labels (suite, case_id, profile, scores, note, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(suite, case_id, profile) DO UPDATE SET scores = excluded.scores, note = excluded.note, updated_at = excluded.updated_at`,
+  ).run(suite, input.caseId, input.profile, JSON.stringify(input.scores), input.note, new Date().toISOString());
 }
 
-export function deleteGold(db: DatabaseSync, caseId: string, profile: Profile): number {
-  return Number(db.prepare(`DELETE FROM gold_labels WHERE case_id = ? AND profile = ?`).run(caseId, profile).changes);
+export function deleteGold(db: DatabaseSync, caseId: string, profile: ProfileId, suite: SuiteKey = DEFAULT_SUITE): number {
+  return Number(db.prepare(`DELETE FROM gold_labels WHERE suite = ? AND case_id = ? AND profile = ?`).run(suite, caseId, profile).changes);
 }
 
-export function listGold(db: DatabaseSync): GoldLabel[] {
-  const rows = db
-    .prepare(`SELECT case_id, profile, scores, note, updated_at FROM gold_labels ORDER BY updated_at DESC`)
-    .all() as { case_id: string; profile: Profile; scores: string; note: string; updated_at: string }[];
+export function listGold(db: DatabaseSync, suite?: SuiteKey): GoldLabel[] {
+  const rows = (
+    suite
+      ? db.prepare(`SELECT suite, case_id, profile, scores, note, updated_at FROM gold_labels WHERE suite = ? ORDER BY updated_at DESC`).all(suite)
+      : db.prepare(`SELECT suite, case_id, profile, scores, note, updated_at FROM gold_labels ORDER BY updated_at DESC`).all()
+  ) as { suite: string; case_id: string; profile: string; scores: string; note: string; updated_at: string }[];
   return rows.map((row) => ({
+    suite: row.suite,
     caseId: row.case_id,
     profile: row.profile,
     scores: JSON.parse(row.scores) as Scores,
@@ -41,8 +68,10 @@ export function listGold(db: DatabaseSync): GoldLabel[] {
 export function validateGold(input: unknown): { ok: boolean; error?: string } {
   if (typeof input !== "object" || input === null) return { ok: false, error: "金标必须是对象" };
   const value = input as Record<string, unknown>;
+  const suite = suiteOr(value.suite ?? DEFAULT_SUITE, DEFAULT_SUITE);
   if (typeof value.caseId !== "string" || !value.caseId) return { ok: false, error: "缺少 caseId" };
-  if (!["strict", "loose", "live"].includes(String(value.profile))) return { ok: false, error: "profile 不合法" };
+  const profile = String(value.profile);
+  if (!suite.profiles.includes(profile)) return { ok: false, error: `${suite.key} 场景的 profile 只能是 ${suite.profiles.join("/")}` };
   const scores = value.scores;
   if (typeof scores !== "object" || scores === null || Object.keys(scores).length === 0) return { ok: false, error: "scores 至少一个维度" };
   for (const [key, score] of Object.entries(scores as Record<string, unknown>)) {
@@ -75,11 +104,12 @@ function cohenKappa(pairs: { machine: number; gold: number }[]): { agreement: nu
   return { agreement: pObserved, kappa: (pObserved - pExpected) / (1 - pExpected) };
 }
 
-export function calibrate(db: DatabaseSync, batchId: string): CalibrationReport | null {
-  const batch = db.prepare(`SELECT id, rubric_id FROM eval_batches WHERE id = ?`).get(batchId) as
-    | { id: string; rubric_id: string | null }
+export function calibrate(db: DatabaseSync, batchId: string, suite: SuiteKey = DEFAULT_SUITE): CalibrationReport | null {
+  const batch = db.prepare(`SELECT id, suite, rubric_id FROM eval_batches WHERE id = ?`).get(batchId) as
+    | { id: string; suite: string | null; rubric_id: string | null }
     | undefined;
   if (!batch) return null;
+  const scope = batch.suite ?? suite;
 
   let rubric: { name: string; version: number; dimensions: { key: string; label: string }[] } | null = null;
   if (batch.rubric_id) {
@@ -89,10 +119,10 @@ export function calibrate(db: DatabaseSync, batchId: string): CalibrationReport 
     if (row) rubric = { name: row.name, version: row.version, dimensions: (JSON.parse(row.payload) as { dimensions: { key: string; label: string }[] }).dimensions };
   }
 
-  const golds = new Map(listGold(db).map((label) => [`${label.caseId}|${label.profile}`, label]));
+  const golds = new Map(listGold(db, scope).map((label) => [`${label.caseId}|${label.profile}`, label]));
   const results = db
     .prepare(`SELECT case_id, profile, scores FROM eval_results WHERE batch_id = ? ORDER BY id ASC`)
-    .all(batchId) as { case_id: string; profile: Profile; scores: string }[];
+    .all(batchId) as { case_id: string; profile: ProfileId; scores: string }[];
 
   const allPairs: { machine: number; gold: number }[] = [];
   const byDimension = new Map<string, { label: string; pairs: { machine: number; gold: number }[] }>();
@@ -127,6 +157,7 @@ export function calibrate(db: DatabaseSync, batchId: string): CalibrationReport 
 
   return {
     batchId,
+    suite: scope,
     rubric: rubric ? { name: rubric.name, version: rubric.version } : null,
     pairs: matched,
     agreement: round3(overall.agreement),
