@@ -8,6 +8,7 @@ import { activeCases, ensureCases, importCases, listCases, loadRegistry, removeC
 import { backfillCaseIndex, createBatch, db, hasRuns, latestBatch, latestRun, saveEvalResult, saveRun, saveVote } from "./db.js";
 import { scripts } from "./fixtures.js";
 import { executeRun } from "./runtime.js";
+import { activeRubric, ensureRubrics, listRubrics, rescoreBatch, rubricById, saveRubric } from "./rubric.js";
 import { searchCases } from "./search.js";
 import { scoreRun } from "./score.js";
 import { getSettings, updateSettings } from "./settings.js";
@@ -93,6 +94,26 @@ app.delete("/api/cases/:id", (c) => {
   return c.json({ cases: listCases(db).map(caseCard) });
 });
 
+app.get("/api/rubrics", (c) => {
+  return c.json({ rubrics: listRubrics(db) });
+});
+
+app.post("/api/rubrics", async (c) => {
+  const body = await c.req.json<unknown>();
+  const result = saveRubric(db, body);
+  if (!result.rubric) return c.json({ error: "rubric 校验失败", errors: result.errors }, 400);
+  return c.json({ rubrics: listRubrics(db) });
+});
+
+app.post("/api/rubrics/rescore", async (c) => {
+  const body = await c.req.json<{ batchId?: string; rubricId?: string }>();
+  const batchId = body.batchId || latestBatch()?.id;
+  if (!batchId) return c.json({ error: "还没有批次，先跑一轮评测" }, 400);
+  const rubric = body.rubricId ? rubricById(db, body.rubricId) : activeRubric(db);
+  if (!rubric) return c.json({ error: "rubric 不存在" }, 404);
+  return c.json(rescoreBatch(db, batchId, rubric));
+});
+
 app.post("/api/evals", async (c) => {
   const batch = await runEvalBatch();
   return c.json(batch);
@@ -154,15 +175,16 @@ app.post("/api/runs", async (c) => {
 });
 
 async function runEvalBatch() {
+  const rubric = activeRubric(db);
   const batchId = `batch_${randomUUID().slice(0, 8)}`;
   const createdAt = new Date().toISOString();
-  createBatch(batchId, createdAt);
+  createBatch(batchId, createdAt, rubric.id);
   for (const record of activeCases()) {
     const { strict: _strict, loose: _loose, ...ticket } = record.script;
     for (const profile of ["strict", "loose"] as const) {
       const runId = `eval_${randomUUID().slice(0, 8)}`;
       const result = await executeRun({ ticket, profile, runId, fast: true });
-      const scored = scoreRun({ reply: result.reply, requiredTools: ticket.requiredTools, metrics: result.metrics });
+      const scored = scoreRun({ reply: result.reply, requiredTools: ticket.requiredTools, metrics: result.metrics, rubric });
       saveEvalResult({
         batchId,
         caseId: ticket.id,
@@ -174,6 +196,7 @@ async function runEvalBatch() {
         metrics: result.metrics,
         scores: scored.scores,
         tags: scored.tags,
+        requiredTools: ticket.requiredTools,
       });
     }
   }
@@ -205,6 +228,7 @@ async function seed() {
 
 ensureCases(db);
 loadRegistry(db);
+ensureRubrics(db);
 backfillCaseIndex();
 await seed();
 

@@ -1,0 +1,209 @@
+import { useEffect, useMemo, useState } from "react";
+import type { Rubric, RubricPredicate, RescoreReport } from "../../../src/shared/types";
+import { createRubric, getRubrics, rescore } from "../api";
+
+const issueLabels: Record<string, string> = {
+  unsupported_claim: "无证据句",
+  instruction_violation: "禁词命中",
+  any: "全部问题",
+};
+
+const metricLabels: Record<string, string> = {
+  toolFailures: "工具失败",
+  validationFailures: "校验失败",
+  timeouts: "写超时",
+  idempotentHits: "幂等折叠",
+  repairs: "修复次数",
+};
+
+const opText = { eq: "=", lte: "≤", gte: "≥" } as const;
+
+function predText(pred: RubricPredicate): string {
+  switch (pred.type) {
+    case "always":
+      return "兜底";
+    case "replyNonEmpty":
+      return "有回复";
+    case "noMissingRequiredTools":
+      return "必需工具全部调成";
+    case "metric":
+      return `${metricLabels[pred.metric] ?? pred.metric} ${opText[pred.op]} ${pred.value}`;
+    case "issueCount": {
+      const base = issueLabels[pred.issueType] ?? pred.issueType;
+      return `${base}${pred.severity ? `(${pred.severity})` : ""} ${opText[pred.op]} ${pred.value}`;
+    }
+    case "all":
+      return pred.of.map(predText).join(" 且 ");
+  }
+}
+
+export function RubricPage() {
+  const [rubrics, setRubrics] = useState<Rubric[]>([]);
+  const [selected, setSelected] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<RescoreReport | null>(null);
+  const [rescoreTarget, setRescoreTarget] = useState("");
+
+  useEffect(() => {
+    getRubrics()
+      .then((data) => {
+        setRubrics(data.rubrics);
+        setSelected((current) => current || data.rubrics[0]?.id || "");
+        setRescoreTarget((current) => current || data.rubrics[0]?.id || "");
+      })
+      .catch((reason: Error) => setError(reason.message));
+  }, []);
+
+  const current = useMemo(() => rubrics.find((item) => item.id === selected) ?? rubrics[0], [rubrics, selected]);
+
+  function startEdit() {
+    if (!current) return;
+    setError("");
+    setText(JSON.stringify({ name: `${current.name} 改`, severity: current.severity, dimensions: current.dimensions }, null, 2));
+    setEditing(true);
+  }
+
+  async function submit() {
+    setBusy(true);
+    setError("");
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      const data = await createRubric(parsed);
+      setRubrics(data.rubrics);
+      setSelected(data.rubrics[0]?.id ?? "");
+      setEditing(false);
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runRescore() {
+    setBusy(true);
+    setError("");
+    try {
+      setReport(await rescore({ rubricId: rescoreTarget }));
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="eval">
+      <header className="eval-head">
+        <div>
+          <p className="eyebrow">规则即配置 · 历史批次可用任意版本重算</p>
+          <h1>Rubric 版本</h1>
+        </div>
+        <button className="primary" onClick={startEdit} disabled={!current}>
+          另存为新版本
+        </button>
+      </header>
+      {error && <p className="banner">{error}</p>}
+      {editing && (
+        <section className="import-panel">
+          <p className="hint">
+            改 name / severity / dimensions 后保存即为新版本。每个维度的最后一档 when 必须是 always 兜底；
+            score 只能是 0/1/2 且维度内不重复。
+          </p>
+          <textarea value={text} onChange={(event) => setText(event.target.value)} />
+          <div className="import-actions">
+            <button className="text-button" onClick={() => setEditing(false)}>
+              取消
+            </button>
+            <button className="primary" onClick={submit} disabled={busy || !text.trim()}>
+              {busy ? "保存中" : "保存为新版本"}
+            </button>
+          </div>
+        </section>
+      )}
+      <div className="eval-grid">
+        <div className="case-col">
+          <div className="case-table">
+            {rubrics.map((item, index) => (
+              <button
+                key={item.id}
+                className={item.id === current?.id ? "case-row active" : "case-row"}
+                onClick={() => setSelected(item.id)}
+              >
+                <span>v{item.version}</span>
+                <strong>{item.name}</strong>
+                <em>{item.dimensions.map((dimension) => dimension.label).join(" / ")}</em>
+                <em className="dim">
+                  {item.createdAt.slice(0, 16).replace("T", " ")}
+                  {index === 0 ? " · 跑测生效中" : ""}
+                </em>
+              </button>
+            ))}
+          </div>
+        </div>
+        {current && (
+          <section className="compare">
+            <p className="stake">
+              严重度映射：
+              {Object.entries(current.severity)
+                .map(([type, level]) => `${issueLabels[type] ?? type} → ${level}`)
+                .join("，")}
+            </p>
+            {current.dimensions.map((dimension) => (
+              <div key={dimension.key} className="dimension">
+                <h3>
+                  {dimension.label} <code>{dimension.key}</code>
+                </h3>
+                {dimension.levels.map((level, index) => (
+                  <div key={index} className="level-row">
+                    <b className={level.score >= 2 ? "chip good" : level.score === 1 ? "chip warn" : "chip bad"}>{level.score}</b>
+                    <span>{predText(level.when)}</span>
+                    <em>{level.note}</em>
+                  </div>
+                ))}
+              </div>
+            ))}
+            <div className="rescore">
+              <h3>重算最新批次（不动原数据，纯对比）</h3>
+              <div className="rescore-controls">
+                <select value={rescoreTarget} onChange={(event) => setRescoreTarget(event.target.value)}>
+                  {rubrics.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      v{item.version} · {item.name}
+                    </option>
+                  ))}
+                </select>
+                <button className="primary" onClick={runRescore} disabled={busy || !rescoreTarget}>
+                  {busy ? "重算中" : "用该版本重算"}
+                </button>
+              </div>
+              {report && (
+                <>
+                  <p className="import-result">
+                    <b>
+                      {report.summary.changed}/{report.summary.total} 条结果变化 · 升 {report.summary.improved} · 降 {report.summary.degraded}
+                    </b>
+                  </p>
+                  <div className="rescore-table">
+                    {report.rows.map((row, index) => (
+                      <div key={index} className={row.changed ? "rescore-row diff" : "rescore-row"}>
+                        <span>{row.caseId}</span>
+                        <em className="dim">{row.profile}</em>
+                        <code>{JSON.stringify(row.oldScores)}</code>
+                        <span>→</span>
+                        <code>{JSON.stringify(row.newScores)}</code>
+                        {row.delta !== 0 && <b className={row.delta > 0 ? "chip good" : "chip bad"}>{row.delta > 0 ? `+${row.delta}` : row.delta}</b>}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+        )}
+      </div>
+    </main>
+  );
+}

@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
-import type { EvalResult, Profile, RunMetrics, RunSummary, Scores, Ticket, TraceEvent } from "../shared/types.js";
+import type { EvalResult, Profile, RubricSummary, RunMetrics, RunSummary, Scores, Ticket, TraceEvent } from "../shared/types.js";
 import { scripts } from "./fixtures.js";
 import { countCases, ensureCaseIndex, indexCase } from "./search.js";
 
@@ -52,6 +52,13 @@ db.exec(`
   );
 `);
 ensureCaseIndex(db);
+
+function addColumn(table: string, column: string, ddl: string) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!cols.some((item) => item.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
+addColumn("eval_batches", "rubric_id", "TEXT");
+addColumn("eval_results", "required_tools", "TEXT");
 
 export function saveRun(run: RunSummary, events: TraceEvent[]) {
   db.prepare(
@@ -110,10 +117,11 @@ export function saveEvalResult(input: {
   metrics: RunMetrics;
   scores: Scores;
   tags: string[];
+  requiredTools: string[];
 }) {
   db.prepare(
-    `INSERT INTO eval_results (batch_id, case_id, profile, model, reply, draft, metrics, scores, tags)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO eval_results (batch_id, case_id, profile, model, reply, draft, metrics, scores, tags, required_tools)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     input.batchId,
     input.caseId,
@@ -124,6 +132,7 @@ export function saveEvalResult(input: {
     JSON.stringify(input.metrics),
     JSON.stringify(input.scores),
     JSON.stringify(input.tags),
+    JSON.stringify(input.requiredTools),
   );
   indexCase(db, {
     batchId: input.batchId,
@@ -154,15 +163,25 @@ export function backfillCaseIndex() {
   }
 }
 
-export function createBatch(id: string, createdAt: string) {
-  db.prepare(`INSERT INTO eval_batches (id, created_at) VALUES (?, ?)`).run(id, createdAt);
+export function createBatch(id: string, createdAt: string, rubricId: string) {
+  db.prepare(`INSERT INTO eval_batches (id, created_at, rubric_id) VALUES (?, ?, ?)`).run(id, createdAt, rubricId);
 }
 
 export function latestBatch() {
   const batch = db
-    .prepare(`SELECT id, created_at FROM eval_batches ORDER BY created_at DESC LIMIT 1`)
-    .get() as { id: string; created_at: string } | undefined;
+    .prepare(`SELECT id, created_at, rubric_id FROM eval_batches ORDER BY created_at DESC LIMIT 1`)
+    .get() as { id: string; created_at: string; rubric_id: string | null } | undefined;
   if (!batch) return null;
+  let rubric: RubricSummary | null = null;
+  if (batch.rubric_id) {
+    const row = db.prepare(`SELECT id, name, version, payload FROM rubrics WHERE id = ?`).get(batch.rubric_id) as
+      | { id: string; name: string; version: number; payload: string }
+      | undefined;
+    if (row) {
+      const parsed = JSON.parse(row.payload) as { dimensions: { key: string; label: string }[] };
+      rubric = { id: row.id, name: row.name, version: row.version, dimensions: parsed.dimensions };
+    }
+  }
   const results = db
     .prepare(
       `SELECT id, batch_id, case_id, profile, model, reply, draft, metrics, scores, tags
@@ -185,6 +204,7 @@ export function latestBatch() {
   return {
     id: batch.id,
     createdAt: batch.created_at,
+    rubric,
     results: results.map(
       (row): EvalResult => ({
         id: row.id,

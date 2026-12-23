@@ -22,11 +22,12 @@ npm run dev        # API :8787 + Web :5173（/api 已代理）
 - **用例** —— 用例存在 SQLite 里，支持 JSONL 批量导入（逐行校验、坏行报行号）、启用/停用、删除导入用例；批量跑测自动覆盖全部启用用例。
 - **运行** —— 选工单、选剖面，SSE 实时播轨迹：校验失败、修复、超时、幂等折叠、批评、修订，按真实顺序出现。
 - **评测** —— 一键重跑整批 strict vs loose，左右并排打分，投 GSB 票并记录分歧原因；检索框按关键词或失效标签全文召回历史案例。
+- **Rubric** —— 打分规则即配置：维度/档位/判定条件全部存库并版本化，改规则即出新版本；历史批次可用任意版本只读重算，逐条对比新旧分。
 - **工具** —— 三个工具的 JSON Schema 契约、本进程内的写入记录（播放 K-2033 后能看到被折叠的那次改址）。
 - **怎么讲** —— 三分钟演示脚本和追问应答。
 
 ```bash
-npm test           # node:test，覆盖修复器 / 批评器 / 工具层 / 运行时主链路 / FTS5 案例检索
+npm test           # node:test，覆盖修复器 / 批评器 / 工具层 / 运行时主链路 / rubric 引擎 / FTS5 案例检索
 npm run typecheck  # 前后端分别过 tsc --noEmit
 ```
 
@@ -46,11 +47,12 @@ src/server/
   tools.ts              三个工具：2 只读 + 1 幂等写（含超时注入）
   providers.ts          剧本模型（strict/loose，确定性）与 OpenAI 兼容 provider
   fixtures.ts           四个工单剧本，每个都有可复现的失败路径
-  score.ts              三维打分 + 标签归因
-  db.ts                 node:sqlite，runs / events / eval / votes 持久化
+  score.ts              打分入口：委托当前生效的 rubric 版本
+  rubric.ts             rubric 引擎：判定条件 DSL + 严重度映射 + 版本化落库 + 批次只读重算
+  db.ts                 node:sqlite，runs / events / eval / votes / rubrics 持久化
   search.ts             FTS5 案例检索：trigram 全文 + 短查询 LIKE 兜底 + bm25 排序
   index.ts              Hono API + SSE
-web/src/                React 19 + Vite，四个页面，无 UI 框架
+web/src/                React 19 + Vite，六个页面，无 UI 框架
 ```
 
 设计约束：

@@ -40,10 +40,59 @@ export type RunMetrics = {
   finalIssues: Issue[];
 };
 
-export type Scores = {
-  primary: 0 | 1 | 2;
-  factuality: 0 | 1 | 2;
-  instruction: 0 | 1 | 2;
+export type Scores = Record<string, number>;
+
+export type Severity = "L1" | "L2";
+
+export type RubricPredicate =
+  | { type: "always" }
+  | { type: "replyNonEmpty" }
+  | { type: "noMissingRequiredTools" }
+  | {
+      type: "metric";
+      metric: "toolFailures" | "validationFailures" | "timeouts" | "idempotentHits" | "repairs";
+      op: "eq" | "lte" | "gte";
+      value: number;
+    }
+  | {
+      type: "issueCount";
+      issueType: Issue["type"] | "any";
+      severity?: Severity;
+      op: "eq" | "lte" | "gte";
+      value: number;
+    }
+  | { type: "all"; of: RubricPredicate[] };
+
+export type RubricLevel = { score: number; when: RubricPredicate; note: string };
+
+export type RubricDimension = { key: string; label: string; levels: RubricLevel[] };
+
+export type Rubric = {
+  id: string;
+  name: string;
+  version: number;
+  severity: Record<string, Severity>;
+  dimensions: RubricDimension[];
+  createdAt: string;
+};
+
+export type RubricSummary = { id: string; name: string; version: number; dimensions: { key: string; label: string }[] };
+
+export type RescoreRow = {
+  caseId: string;
+  profile: Profile;
+  oldScores: Scores;
+  newScores: Scores;
+  oldTags: string[];
+  newTags: string[];
+  delta: number;
+  changed: boolean;
+};
+
+export type RescoreReport = {
+  rubric: { id: string; name: string; version: number };
+  rows: RescoreRow[];
+  summary: { total: number; changed: number; improved: number; degraded: number };
 };
 
 export type Ticket = {
@@ -107,6 +156,7 @@ export type CaseHit = {
 export type EvalBatch = {
   id: string;
   createdAt: string;
+  rubric: RubricSummary | null;
   results: EvalResult[];
   votes: { caseId: string; vote: "left" | "same" | "right"; note: string }[];
 };

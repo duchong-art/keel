@@ -1,4 +1,4 @@
-import type { CaseHit, EvalBatch, Profile, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
+import type { CaseHit, EvalBatch, Profile, RescoreReport, Rubric, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
 
 export type TicketCard = {
   id: string;
@@ -59,6 +59,35 @@ export async function getCases() {
   const response = await fetch("/api/cases");
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<{ cases: CaseAdminCard[] }>;
+}
+
+export async function getRubrics() {
+  const response = await fetch("/api/rubrics");
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<{ rubrics: Rubric[] }>;
+}
+
+export async function createRubric(draft: unknown) {
+  const response = await fetch("/api/rubrics", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(draft),
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: string; errors?: string[] } | null;
+    throw new Error(body?.errors?.join("；") || body?.error || response.statusText);
+  }
+  return response.json() as Promise<{ rubrics: Rubric[] }>;
+}
+
+export async function rescore(input: { rubricId: string }) {
+  const response = await fetch("/api/rubrics/rescore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<RescoreReport>;
 }
 
 export async function importCases(jsonl: string) {
