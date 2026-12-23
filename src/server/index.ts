@@ -9,8 +9,8 @@ import { backfillCaseIndex, createBatch, db, hasRuns, latestBatch, latestRun, sa
 import { scripts } from "./fixtures.js";
 import { executeRun } from "./runtime.js";
 import { TokenBucket, rateLimitedPool } from "./queue.js";
-import { calibrate, deleteGold, ensureGold, listGold, upsertGold, validateGold } from "./gold.js";
-import { activeRubric, ensureRubrics, listRubrics, rescoreBatch, rubricById, saveRubric } from "./rubric.js";
+import { ensureGold } from "./gold.js";
+import { activeRubric, ensureRubrics, listRubrics, rubricById } from "./rubric.js";
 import { activePrompt, ensurePrompts, listPrompts, promptById, savePrompt } from "./prompts.js";
 import {
   coreStatus,
@@ -44,6 +44,13 @@ function caseCard(record: ReturnType<typeof listCases>[number]) {
   const { strict: _strict, loose: _loose, ...ticket } = record.script;
   return { ...ticket, source: record.source, enabled: record.enabled, updatedAt: record.updatedAt };
 }
+
+/** 页面级路由也能按场景读账本：非法 suite 直接 400，缺省仍是 keel 自己。 */
+function suiteOf(raw: string | undefined) {
+  return suiteByKey(raw ?? "keel");
+}
+
+const suiteError = (raw: string | undefined) => ({ error: `未知评测场景 ${String(raw)}` });
 
 app.get("/api/health", (c) => c.json({ ok: true }));
 
@@ -93,13 +100,28 @@ app.post("/api/prompts", async (c) => {
 });
 
 app.get("/api/evals", (c) => {
-  const cases = activeCases().map((record) => ({
-    id: record.script.id,
-    title: record.script.title,
-    customer: record.script.customer,
-    stake: record.script.stake,
-  }));
-  return c.json({ cases, batch: latestBatch() });
+  const suite = suiteOf(c.req.query("suite"));
+  if (!suite) return c.json(suiteError(c.req.query("suite")), 400);
+  const batch = latestBatch(suite.key);
+  // 外部场景的用例在调用方手里，这里只能从批次结果反推清单
+  const cases =
+    suite.key === "keel"
+      ? activeCases().map((record) => ({
+          id: record.script.id,
+          title: record.script.title,
+          customer: record.script.customer,
+          stake: record.script.stake,
+        }))
+      : [...new Map((batch?.results ?? []).map((item) => [
+          item.caseId,
+          {
+            id: item.caseId,
+            title: item.title || item.caseId,
+            customer: suite.label,
+            stake: `${suite.key} 场景：跑测与用例都在调用方，Keel 只存这批指标与分数`,
+          },
+        ])).values()];
+  return c.json({ cases, batch, suite: { key: suite.key, label: suite.label, profiles: suite.profiles } });
 });
 
 app.get("/api/cases", (c) => {
@@ -126,74 +148,82 @@ app.delete("/api/cases/:id", (c) => {
 });
 
 app.get("/api/rubrics", (c) => {
-  return c.json({ rubrics: listRubrics(db) });
+  const suite = suiteOf(c.req.query("suite"));
+  if (!suite) return c.json(suiteError(c.req.query("suite")), 400);
+  return c.json({ rubrics: listRubrics(db, suite.key) });
 });
 
 app.post("/api/rubrics", async (c) => {
   const body = await c.req.json<unknown>();
-  const result = saveRubric(db, body);
-  if (!result.rubric) return c.json({ error: "rubric 校验失败", errors: result.errors }, 400);
-  return c.json({ rubrics: listRubrics(db) });
+  const out = postSuiteRubric(body);
+  if (out.failure) return c.json(out.failure, 400);
+  return c.json({ rubrics: out.rubrics });
 });
 
 app.post("/api/rubrics/rescore", async (c) => {
-  const body = await c.req.json<{ batchId?: string; rubricId?: string }>();
-  const batchId = body.batchId || latestBatch()?.id;
-  if (!batchId) return c.json({ error: "还没有批次，先跑一轮评测" }, 400);
-  const rubric = body.rubricId ? rubricById(db, body.rubricId) : activeRubric(db);
-  if (!rubric) return c.json({ error: "rubric 不存在" }, 404);
-  return c.json(rescoreBatch(db, batchId, rubric));
+  const body = await c.req.json<{ batchId?: string; rubricId?: string; suite?: string }>();
+  const suite = suiteOf(body.suite);
+  if (!suite) return c.json(suiteError(body.suite), 400);
+  const out = runRescore({ suite: suite.key, batchId: body.batchId, rubricId: body.rubricId });
+  if (out.failure) return c.json(out.failure, 400);
+  return c.json(out.report);
 });
 
 app.post("/api/evals", async (c) => {
-  const body = await c.req.json<{ rubricId?: string }>().catch(() => ({} as { rubricId?: string }));
+  const body = await c.req.json<{ rubricId?: string; suite?: string }>().catch(() => ({} as { rubricId?: string; suite?: string }));
+  const suite = suiteOf(body.suite);
+  if (!suite) return c.json(suiteError(body.suite), 400);
+  if (suite.key !== "keel") {
+    return c.json({ error: `${suite.label} 的跑测在调用方自己那边，Keel 只接指标记账` }, 400);
+  }
   let rubric: Rubric;
   if (body.rubricId) {
-    const picked = rubricById(db, body.rubricId);
+    const picked = rubricById(db, body.rubricId, suite.key);
     if (!picked) return c.json({ error: "rubric 不存在" }, 404);
     rubric = picked;
   } else {
-    rubric = activeRubric(db);
+    rubric = activeRubric(db, suite.key);
   }
   const batch = await runEvalBatch(rubric);
   return c.json(batch);
 });
 
 app.get("/api/evals/export", (c) => {
-  const csv = evalCsv(c.req.query("batchId") || undefined);
+  const suite = suiteOf(c.req.query("suite"));
+  if (!suite) return c.json(suiteError(c.req.query("suite")), 400);
+  const csv = evalCsv(c.req.query("batchId") || undefined, suite.key);
   if (!csv) return c.json({ error: "批次不存在" }, 404);
   c.header("Content-Type", "text/csv; charset=utf-8");
-  c.header("Content-Disposition", `attachment; filename="keel-eval.csv"`);
+  c.header("Content-Disposition", `attachment; filename="keel-eval-${suite.key}.csv"`);
   return c.body(csv);
 });
 
 app.get("/api/gold", (c) => {
-  return c.json({ gold: listGold(db) });
+  const out = suiteGold(c.req.query("suite") ?? "keel");
+  if (out.failure) return c.json(out.failure, 400);
+  return c.json({ gold: out.gold });
 });
 
 app.put("/api/gold", async (c) => {
   const body = await c.req.json<unknown>();
-  const check = validateGold(body);
-  if (!check.ok) return c.json({ error: check.error }, 400);
-  const value = body as { caseId: string; profile: "strict" | "loose" | "live"; scores: Record<string, number>; note: string };
-  upsertGold(db, { caseId: value.caseId, profile: value.profile, scores: value.scores, note: value.note.trim() });
-  return c.json({ gold: listGold(db) });
+  const out = putSuiteGold(body);
+  if (out.failure) return c.json(out.failure, 400);
+  return c.json({ gold: out.gold });
 });
 
 app.delete("/api/gold/:caseId/:profile", (c) => {
-  const changes = deleteGold(db, c.req.param("caseId"), c.req.param("profile") as "strict" | "loose" | "live");
-  if (!changes) return c.json({ error: "金标不存在" }, 404);
-  return c.json({ gold: listGold(db) });
+  const raw = c.req.query("suite") ?? "keel";
+  if (!suiteOf(raw)) return c.json(suiteError(raw), 400);
+  const out = dropSuiteGold(c.req.param("caseId"), c.req.param("profile"), raw);
+  if (out.failure) return c.json(out.failure, 404);
+  return c.json({ gold: out.gold });
 });
 
 app.post("/api/calibration", async (c) => {
-  const body = await c.req.json<{ batchId?: string }>().catch(() => ({} as { batchId?: string }));
-  const batchId = body.batchId || latestBatch()?.id;
-  if (!batchId) return c.json({ error: "还没有批次，先跑一轮评测" }, 400);
-  const report = calibrate(db, batchId);
-  if (!report) return c.json({ error: "批次不存在" }, 404);
-  if (!report.pairs) return c.json({ error: "金标集为空或与该批次无交集，先在评测页标金标" }, 400);
-  return c.json(report);
+  const body = await c.req.json<{ batchId?: string; suite?: string }>().catch(() => ({} as { batchId?: string; suite?: string }));
+  const out = runCalibration({ suite: body.suite ?? "keel", batchId: body.batchId });
+  if (out.failure) return c.json(out.failure, out.failure.error === "批次不存在" ? 404 : 400);
+  return c.json(out.report);
 });
 
 // ---------- 评测内核对外通道：其他 Agent 场景（如 Tiller）把结果推过来打分 ----------
@@ -264,19 +294,23 @@ app.post("/api/eval-core/rescore", async (c) => {
 app.get("/api/cases/search", (c) => {
   const q = c.req.query("q") ?? "";
   const raw = Number(c.req.query("limit"));
-  const hits = searchCases(db, q, Number.isFinite(raw) ? raw : 10);
+  const suite = suiteOf(c.req.query("suite"));
+  if (!suite) return c.json(suiteError(c.req.query("suite")), 400);
+  const hits = searchCases(db, q, Number.isFinite(raw) ? raw : 10, suite.key);
   return c.json({ query: q, hits });
 });
 
 app.post("/api/evals/override", async (c) => {
-  const body = await c.req.json<{ caseId?: string; profile?: Profile; scores?: Record<string, unknown> | null; reason?: string; clear?: boolean }>();
-  const batch = latestBatch();
+  const body = await c.req.json<{ caseId?: string; profile?: Profile; scores?: Record<string, unknown> | null; reason?: string; clear?: boolean; suite?: string }>();
+  const suite = suiteOf(body.suite);
+  if (!suite) return c.json(suiteError(body.suite), 400);
+  const batch = latestBatch(suite.key);
   if (!batch) return c.json({ error: "还没有批次，先跑一轮评测" }, 400);
   if (!body.caseId || !body.profile) return c.json({ error: "缺少定位字段" }, 400);
   if (body.clear) {
     const changes = setScoreOverride({ batchId: batch.id, caseId: body.caseId, profile: body.profile, scores: null, reason: "" });
     if (!changes) return c.json({ error: "该结果没有人工覆盖" }, 404);
-    return c.json(latestBatch());
+    return c.json(latestBatch(suite.key));
   }
   const target = batch.results.find((item) => item.caseId === body.caseId && item.profile === body.profile);
   if (!target) return c.json({ error: "评测结果不存在" }, 404);
@@ -292,17 +326,19 @@ app.post("/api/evals/override", async (c) => {
     scores[key] = value;
   }
   setScoreOverride({ batchId: batch.id, caseId: body.caseId, profile: body.profile, scores, reason });
-  return c.json(latestBatch());
+  return c.json(latestBatch(suite.key));
 });
 
 app.post("/api/votes", async (c) => {
-  const body = await c.req.json<{ batchId?: string; caseId?: string; vote?: string; note?: string }>();
-  const batch = latestBatch();
+  const body = await c.req.json<{ batchId?: string; caseId?: string; vote?: string; note?: string; suite?: string }>();
+  const suite = suiteOf(body.suite);
+  if (!suite) return c.json(suiteError(body.suite), 400);
+  const batch = latestBatch(suite.key);
   const batchId = body.batchId || batch?.id;
   if (!batchId || !body.caseId || !body.vote) return c.json({ error: "缺少裁决字段" }, 400);
   if (!["left", "same", "right"].includes(body.vote)) return c.json({ error: "裁决不合法" }, 400);
   saveVote(batchId, body.caseId, body.vote, body.note?.slice(0, 500) ?? "");
-  return c.json(latestBatch());
+  return c.json(latestBatch(suite.key));
 });
 
 app.post("/api/runs", async (c) => {
@@ -398,8 +434,8 @@ async function runEvalBatch(rubric: Rubric) {
   return latestBatch();
 }
 
-function evalCsv(batchId?: string) {
-  const batch = latestBatch();
+function evalCsv(batchId?: string, suite = "keel") {
+  const batch = latestBatch(suite);
   if (!batch || (batchId && batch.id !== batchId)) return null;
   const dims = batch.rubric?.dimensions ?? [];
   const sample = batch.results[0];

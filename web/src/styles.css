@@ -126,6 +126,43 @@ main {
   background: var(--bg-raised);
 }
 
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.suite-picker {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-left: 18px;
+  border-left: 1px solid var(--line);
+}
+
+.suite-picker label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+
+.suite-picker select {
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 12px;
+}
+
+.suite-picker .chip {
+  font-size: 11px;
+  padding: 3px 9px;
+}
+
 /* ---------- shared bits ---------- */
 
 .eyebrow {
@@ -769,6 +806,18 @@ main {
   flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 10px;
+}
+
+/* 外部场景的分数要有依据可追：把送来的轨迹指标并排显示 */
+.metric-line {
+  align-items: center;
+  margin-top: -4px;
+  font-size: 11px;
+}
+
+.metric-line .tag {
+  font-size: 11px;
+  padding: 2px 7px;
 }
 
 .reply {

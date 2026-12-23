@@ -167,6 +167,7 @@ export type EvalResult = {
   id: number;
   evalRunId: string;
   caseId: string;
+  title: string;
   profile: ProfileId;
   model: string;
   reply: string;
@@ -209,6 +210,7 @@ export type EvalBatch = {
 export type GoldLabel = {
   suite: SuiteKey;
   caseId: string;
+  title?: string;
   profile: ProfileId;
   scores: Scores;
   note: string;

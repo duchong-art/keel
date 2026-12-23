@@ -5,6 +5,9 @@ import { countCases, ensureCaseIndex, indexCase, searchCases } from "./search.js
 
 function freshDb() {
   const db = new DatabaseSync(":memory:");
+  // case_fts 里没有 suite 列，检索靠 batch 反查场景，夹具必须把批次表建起来
+  db.exec(`CREATE TABLE eval_batches (id TEXT PRIMARY KEY, suite TEXT NOT NULL DEFAULT 'keel');`);
+  db.exec(`INSERT INTO eval_batches (id, suite) VALUES ('b1', 'keel'), ('b2', 'tiller');`);
   ensureCaseIndex(db);
   indexCase(db, {
     batchId: "b1",
@@ -23,6 +26,15 @@ function freshDb() {
     tags: ["幂等折叠"],
     reply: "收货地址已更新为滨江路 8 号。",
     draft: "收货地址已更新为滨江路 8 号。",
+  });
+  indexCase(db, {
+    batchId: "b2",
+    caseId: "T3",
+    profile: "basic",
+    title: "未确认就点高危按钮",
+    tags: ["危险拦截"],
+    reply: "工单已关闭，仓库已通知加急。",
+    draft: "工单已关闭。",
   });
   return db;
 }
@@ -57,7 +69,16 @@ test("quotes and wildcards in the query never break the match", () => {
   assert.deepEqual(searchCases(db, "不存在的关键词"), []);
 });
 
+test("history search stays inside the selected suite", () => {
+  const db = freshDb();
+  assert.deepEqual(searchCases(db, "工单已关闭").map((hit) => hit.caseId), [], "外部场景的批次不能混进 keel 自己的检索结果");
+  const tiller = searchCases(db, "工单已关闭", 10, "tiller");
+  assert.equal(tiller.length, 1);
+  assert.equal(tiller[0]?.caseId, "T3");
+  assert.equal(searchCases(db, "退款", 10, "tiller").length, 0, "反向同理：切到 tiller 就看不到 keel 的案例");
+});
+
 test("index counts match inserted documents", () => {
   const db = freshDb();
-  assert.equal(countCases(db), 2);
+  assert.equal(countCases(db), 3);
 });

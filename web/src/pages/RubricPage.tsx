@@ -1,20 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Rubric, RubricPredicate, RescoreReport } from "../../../src/shared/types";
 import { createRubric, getRubrics, rescore } from "../api";
-
-const issueLabels: Record<string, string> = {
-  unsupported_claim: "无证据句",
-  instruction_violation: "禁词命中",
-  any: "全部问题",
-};
-
-const metricLabels: Record<string, string> = {
-  toolFailures: "工具失败",
-  validationFailures: "校验失败",
-  timeouts: "写超时",
-  idempotentHits: "幂等折叠",
-  repairs: "修复次数",
-};
+import { issueLabels, localStamp, metricLabels } from "../labels";
+import { useSuiteLedger } from "../suite";
 
 const opText = { eq: "=", lte: "≤", gte: "≥" } as const;
 
@@ -38,6 +26,7 @@ function predText(pred: RubricPredicate): string {
 }
 
 export function RubricPage() {
+  const { key, spec } = useSuiteLedger();
   const [rubrics, setRubrics] = useState<Rubric[]>([]);
   const [selected, setSelected] = useState("");
   const [editing, setEditing] = useState(false);
@@ -46,23 +35,30 @@ export function RubricPage() {
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<RescoreReport | null>(null);
 
+  const pickKey = `keel-rubric-selected-${key}`;
+  const reportKey = `keel-rubric-report-${key}`;
+
   useEffect(() => {
-    getRubrics()
+    setReport(null);
+    setRubrics([]);
+    setSelected("");
+    setEditing(false);
+    getRubrics(key)
       .then((data) => {
         setRubrics(data.rubrics);
-        const saved = data.rubrics.find((item) => item.id === sessionStorage.getItem("keel-rubric-selected"))?.id;
+        const saved = data.rubrics.find((item) => item.id === sessionStorage.getItem(pickKey))?.id;
         setSelected((current) => current || saved || data.rubrics[0]?.id || "");
-        const cached = sessionStorage.getItem("keel-rubric-report");
+        const cached = sessionStorage.getItem(reportKey);
         if (cached) {
           try {
             setReport(JSON.parse(cached) as RescoreReport);
           } catch {
-            sessionStorage.removeItem("keel-rubric-report");
+            sessionStorage.removeItem(reportKey);
           }
         }
       })
       .catch((reason: Error) => setError(reason.message));
-  }, []);
+  }, [key, pickKey, reportKey]);
 
   const current = useMemo(() => rubrics.find((item) => item.id === selected) ?? rubrics[0], [rubrics, selected]);
 
@@ -81,12 +77,12 @@ export function RubricPage() {
     setBusy(true);
     setError("");
     try {
-      const parsed = JSON.parse(text) as unknown;
-      const data = await createRubric(parsed);
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const data = await createRubric({ ...parsed, suite: key });
       setRubrics(data.rubrics);
       const newest = data.rubrics[0]?.id ?? "";
       setSelected(newest);
-      sessionStorage.setItem("keel-rubric-selected", newest);
+      sessionStorage.setItem(pickKey, newest);
       setEditing(false);
       if (report && newest) void doRescore(newest);
     } catch (reason) {
@@ -100,9 +96,9 @@ export function RubricPage() {
     setBusy(true);
     setError("");
     try {
-      const next = await rescore({ rubricId });
+      const next = await rescore({ rubricId, suite: key });
       setReport(next);
-      sessionStorage.setItem("keel-rubric-report", JSON.stringify(next));
+      sessionStorage.setItem(reportKey, JSON.stringify(next));
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -112,7 +108,7 @@ export function RubricPage() {
 
   function pickVersion(id: string) {
     setSelected(id);
-    sessionStorage.setItem("keel-rubric-selected", id);
+    sessionStorage.setItem(pickKey, id);
     if (report) void doRescore(id);
   }
 
@@ -120,7 +116,7 @@ export function RubricPage() {
     <main className="eval">
       <header className="eval-head">
         <div>
-          <p className="eyebrow">规则即配置 · 历史批次可用任意版本重算</p>
+          <p className="eyebrow">规则即配置 · 历史批次可用任意版本重算 · 当前场景 {spec?.label ?? key}</p>
           <h1>Rubric 版本</h1>
         </div>
         <button className="primary" onClick={startEdit} disabled={!current}>
@@ -131,8 +127,9 @@ export function RubricPage() {
       {editing && (
         <section className="import-panel">
           <p className="hint">
-            改 name / severity / dimensions 后保存即为新版本。每个维度的最后一档 when 必须是 always 兜底；
-            score 只能是 0/1/2 且维度内不重复。
+            改 name / severity / dimensions 后保存即为新版本，落在当前场景 {spec?.label ?? key} 自己的版本序列里。
+            每个维度的最后一档 when 必须是 always 兜底；score 只能是 0/1/2 且维度内不重复。
+            {spec && <> 谓词只能用本场景词表：指标 {spec.metrics.join(" / ")}，失效 {spec.issueTypes.join(" / ")}——越界整条拒收。</>}
           </p>
           <textarea value={text} onChange={(event) => setText(event.target.value)} />
           <div className="import-actions">
@@ -158,7 +155,7 @@ export function RubricPage() {
                 <strong>{item.name}</strong>
                 <em>{item.dimensions.map((dimension) => dimension.label).join(" / ")}</em>
                 <em className="dim">
-                  {item.createdAt.slice(0, 16).replace("T", " ")}
+                  {localStamp(item.createdAt)}
                   {index === 0 ? " · 跑测生效中" : ""}
                 </em>
               </button>
@@ -188,7 +185,7 @@ export function RubricPage() {
               </div>
             ))}
             <div className="rescore">
-              <h3>重算最新批次（按当前选中版本，不动原数据纯对比）</h3>
+              <h3>重算该场景最新批次（按当前选中版本，不动原数据纯对比）</h3>
               <div className="rescore-controls">
                 <button className="primary" onClick={() => current && doRescore(current.id)} disabled={busy || !current}>
                   {busy ? "重算中" : `用 v${current?.version ?? ""} 重算`}

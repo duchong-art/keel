@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Issue, ProfileId, Rubric, RubricMetrics, Scores, SuiteKey } from "../shared/types.js";
-import { createBatch, db, latestBatch, saveEvalResult, saveVote } from "./db.js";
+import { caseTitles, createBatch, db, latestBatch, saveEvalResult, saveVote } from "./db.js";
 import { activeRubric, evaluate, listRubrics, rescoreBatch, rubricById, saveRubric, summarize } from "./rubric.js";
 import { calibrate, deleteGold, listGold, upsertGold, validateGold } from "./gold.js";
 import { DEFAULT_SUITE, listSuites, suiteByKey, suiteOr } from "./suites.js";
@@ -142,10 +142,16 @@ export function ingestBatch(input: IngestReq) {
   return { failure: null as null | { error: string }, batch: latestBatch(suite.key), scored };
 }
 
+/** 金标行只带 caseId，回给页面时补上账本里记过的标题，否则读不出是哪件事。 */
+function goldRows(suite: SuiteKey) {
+  const titles = caseTitles(suite);
+  return listGold(db, suite).map((item) => ({ ...item, title: titles[item.caseId] ?? item.caseId }));
+}
+
 export function suiteGold(suite: SuiteKey) {
   const spec = suiteByKey(suite);
   if (!spec) return { failure: bad(`未知评测场景 ${String(suite)}`) };
-  return { failure: null as null | { error: string }, gold: listGold(db, spec.key) };
+  return { failure: null as null | { error: string }, gold: goldRows(spec.key) };
 }
 
 export function putSuiteGold(input: unknown) {
@@ -156,7 +162,7 @@ export function putSuiteGold(input: unknown) {
   if (!check.ok) return { failure: bad(check.error ?? "金标校验失败") };
   const value = input as { caseId: string; profile: ProfileId; scores: Scores; note: string };
   upsertGold(db, { suite: suite.key, caseId: value.caseId, profile: value.profile, scores: value.scores, note: value.note.trim() });
-  return { failure: null as null | { error: string }, gold: listGold(db, suite.key) };
+  return { failure: null as null | { error: string }, gold: goldRows(suite.key) };
 }
 
 export function dropSuiteGold(caseId: string, profile: ProfileId, suite: SuiteKey) {
@@ -164,7 +170,7 @@ export function dropSuiteGold(caseId: string, profile: ProfileId, suite: SuiteKe
   if (!spec) return { failure: bad(`未知评测场景 ${String(suite)}`) };
   const changes = deleteGold(db, caseId, profile, spec.key);
   if (!changes) return { failure: bad("金标不存在") };
-  return { failure: null as null | { error: string }, gold: listGold(db, spec.key) };
+  return { failure: null as null | { error: string }, gold: goldRows(spec.key) };
 }
 
 export function runCalibration(input: { suite?: SuiteKey; batchId?: string }) {

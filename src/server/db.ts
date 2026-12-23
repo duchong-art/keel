@@ -66,6 +66,8 @@ addColumn("eval_batches", "stats", "TEXT");
 addColumn("runs", "prompt", "TEXT");
 addColumn("eval_batches", "suite", "TEXT NOT NULL DEFAULT 'keel'");
 addColumn("eval_batches", "label", "TEXT");
+// 外部场景的用例不在 Keel 库里，标题得随指标一起落账，否则页面上只剩 caseId
+addColumn("eval_results", "title", "TEXT");
 
 export function saveRun(run: RunSummary, events: TraceEvent[]) {
   db.prepare(
@@ -139,8 +141,8 @@ export function saveEvalResult(input: {
   requiredTools: string[];
 }) {
   db.prepare(
-    `INSERT INTO eval_results (batch_id, case_id, profile, model, reply, draft, metrics, scores, tags, required_tools)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO eval_results (batch_id, case_id, profile, model, reply, draft, metrics, scores, tags, required_tools, title)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     input.batchId,
     input.caseId,
@@ -152,6 +154,7 @@ export function saveEvalResult(input: {
     JSON.stringify(input.scores),
     JSON.stringify(input.tags),
     JSON.stringify(input.requiredTools),
+    input.title,
   );
   indexCase(db, {
     batchId: input.batchId,
@@ -162,6 +165,20 @@ export function saveEvalResult(input: {
     reply: input.reply,
     draft: input.draft,
   });
+}
+
+/** 金标行只带 caseId，页面要读得懂是哪件事：从本场景最近的账本里取标题。 */
+export function caseTitles(suite: string): Record<string, string> {
+  const rows = db
+    .prepare(
+      `SELECT er.case_id, er.title FROM eval_results er
+       JOIN eval_batches eb ON eb.id = er.batch_id
+       WHERE eb.suite = ? AND er.title IS NOT NULL ORDER BY er.id ASC`,
+    )
+    .all(suite) as { case_id: string; title: string }[];
+  const titles: Record<string, string> = {};
+  for (const row of rows) titles[row.case_id] = row.title;
+  return titles;
 }
 
 export function backfillCaseIndex() {
@@ -210,12 +227,13 @@ export function latestBatch(suite = "keel") {
   }
   const results = db
     .prepare(
-      `SELECT id, batch_id, case_id, profile, model, reply, draft, metrics, scores, tags, override_scores, override_reason, override_at
+      `SELECT id, batch_id, case_id, profile, model, reply, draft, metrics, scores, tags, override_scores, override_reason, override_at, title
        FROM eval_results WHERE batch_id = ? ORDER BY id ASC`,
     )
     .all(batch.id) as {
     id: number;
     case_id: string;
+    title: string | null;
     profile: ProfileId;
     model: string;
     reply: string;
@@ -242,6 +260,7 @@ export function latestBatch(suite = "keel") {
         id: row.id,
         evalRunId: batch.id,
         caseId: row.case_id,
+        title: row.title || row.case_id,
         profile: row.profile,
         model: row.model,
         reply: row.reply,

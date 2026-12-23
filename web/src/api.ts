@@ -49,10 +49,21 @@ export async function getTools() {
   return response.json() as Promise<{ tools: ToolSpec[]; writes: { key: string; result: Record<string, unknown> }[] }>;
 }
 
-export async function getEvals() {
-  const response = await fetch("/api/evals");
+export async function getEvals(suite = "keel") {
+  const response = await fetch(`/api/evals?suite=${encodeURIComponent(suite)}`);
   if (!response.ok) throw new Error(await readError(response));
-  return response.json() as Promise<{ cases: TicketCard[]; batch: EvalBatch | null }>;
+  return response.json() as Promise<{ cases: TicketCard[]; batch: EvalBatch | null; suite: SuiteView }>;
+}
+
+export type SuiteView = { key: string; label: string; profiles: string[] };
+
+export async function getSuites() {
+  const response = await fetch("/api/eval-core/status");
+  if (!response.ok) throw new Error(await readError(response));
+  const body = (await response.json()) as {
+    suites: { key: string; label: string; profiles: string[]; metrics: string[]; issueTypes: string[]; rubrics: number }[];
+  };
+  return body.suites;
 }
 
 export async function getCases() {
@@ -61,8 +72,8 @@ export async function getCases() {
   return response.json() as Promise<{ cases: CaseAdminCard[] }>;
 }
 
-export async function getRubrics() {
-  const response = await fetch("/api/rubrics");
+export async function getRubrics(suite = "keel") {
+  const response = await fetch(`/api/rubrics?suite=${encodeURIComponent(suite)}`);
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<{ rubrics: Rubric[] }>;
 }
@@ -80,7 +91,7 @@ export async function createRubric(draft: unknown) {
   return response.json() as Promise<{ rubrics: Rubric[] }>;
 }
 
-export async function rescore(input: { rubricId: string }) {
+export async function rescore(input: { rubricId: string; suite?: string }) {
   const response = await fetch("/api/rubrics/rescore", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -116,24 +127,24 @@ export async function deleteCase(id: string) {
   return response.json() as Promise<{ cases: CaseAdminCard[] }>;
 }
 
-export async function runEvals(rubricId?: string) {
+export async function runEvals(rubricId?: string, suite = "keel") {
   const response = await fetch("/api/evals", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(rubricId ? { rubricId } : {}),
+    body: JSON.stringify({ rubricId, suite }),
   });
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<EvalBatch>;
 }
 
-export async function searchCases(query: string) {
-  const response = await fetch(`/api/cases/search?q=${encodeURIComponent(query)}`);
+export async function searchCases(query: string, suite = "keel") {
+  const response = await fetch(`/api/cases/search?q=${encodeURIComponent(query)}&suite=${encodeURIComponent(suite)}`);
   if (!response.ok) throw new Error(await readError(response));
   const body = (await response.json()) as { hits: CaseHit[] };
   return body.hits;
 }
 
-export async function saveVote(input: { batchId: string; caseId: string; vote: "left" | "same" | "right"; note: string }) {
+export async function saveVote(input: { batchId: string; caseId: string; vote: "left" | "same" | "right"; note: string; suite?: string }) {
   const response = await fetch("/api/votes", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -143,7 +154,7 @@ export async function saveVote(input: { batchId: string; caseId: string; vote: "
   return response.json() as Promise<EvalBatch>;
 }
 
-export async function saveOverride(input: { caseId: string; profile: string; scores?: Record<string, number> | null; reason?: string; clear?: boolean }) {
+export async function saveOverride(input: { caseId: string; profile: string; scores?: Record<string, number> | null; reason?: string; clear?: boolean; suite?: string }) {
   const response = await fetch("/api/evals/override", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -153,13 +164,13 @@ export async function saveOverride(input: { caseId: string; profile: string; sco
   return response.json() as Promise<EvalBatch>;
 }
 
-export async function getGold() {
-  const response = await fetch("/api/gold");
+export async function getGold(suite = "keel") {
+  const response = await fetch(`/api/gold?suite=${encodeURIComponent(suite)}`);
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<{ gold: GoldLabel[] }>;
 }
 
-export async function saveGold(input: { caseId: string; profile: ProfileId; scores: Scores; note: string }) {
+export async function saveGold(input: { caseId: string; profile: ProfileId; scores: Scores; note: string; suite?: string }) {
   const response = await fetch("/api/gold", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -169,20 +180,24 @@ export async function saveGold(input: { caseId: string; profile: ProfileId; scor
   return response.json() as Promise<{ gold: GoldLabel[] }>;
 }
 
-export async function deleteGold(caseId: string, profile: ProfileId) {
-  const response = await fetch(`/api/gold/${caseId}/${profile}`, { method: "DELETE" });
+export async function deleteGold(caseId: string, profile: ProfileId, suite = "keel") {
+  const response = await fetch(`/api/gold/${caseId}/${profile}?suite=${encodeURIComponent(suite)}`, { method: "DELETE" });
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<{ gold: GoldLabel[] }>;
 }
 
-export async function runCalibration() {
-  const response = await fetch("/api/calibration", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+export async function runCalibration(suite = "keel") {
+  const response = await fetch("/api/calibration", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ suite }),
+  });
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<CalibrationReport>;
 }
 
-export function exportCsvUrl() {
-  return "/api/evals/export";
+export function exportCsvUrl(suite = "keel") {
+  return `/api/evals/export?suite=${encodeURIComponent(suite)}`;
 }
 
 export async function getPrompts() {

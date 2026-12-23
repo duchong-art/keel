@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
 import type { CaseHit, EvalBatch, EvalResult, Rubric, Scores } from "../../../src/shared/types";
 import { exportCsvUrl, getEvals, getRubrics, runEvals, saveGold, saveOverride, saveVote, searchCases, type TicketCard } from "../api";
+import { localStamp, metricLabels } from "../labels";
+import { useSuiteLedger } from "../suite";
 import { Marked } from "../mark";
 
 export function EvalPage() {
+  const { key, spec } = useSuiteLedger();
   const [cases, setCases] = useState<TicketCard[]>([]);
   const [batch, setBatch] = useState<EvalBatch | null>(null);
-  const [selected, setSelected] = useState("K-1842");
+  const [selected, setSelected] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -15,14 +18,22 @@ export function EvalPage() {
   const [choice, setChoice] = useState<"left" | "same" | "right" | null>(null);
   const [rubrics, setRubrics] = useState<Rubric[]>([]);
   const [rubricId, setRubricId] = useState("");
+  const rubricKey = `keel-eval-rubric-${key}`;
+  // 剖面词表跟着场景走：keel 是 strict/loose（还有 live），外部场景由调用方定义
+  const [leftProfile, rightProfile] = spec?.profiles.length ? spec.profiles : ["strict", "loose"];
+  const own = key === "keel";
 
   useEffect(() => {
+    setBatch(null);
+    setCases([]);
+    setHits(null);
+    setQuery("");
     Promise.all([
-      getEvals().catch((reason: Error) => {
+      getEvals(key).catch((reason: Error) => {
         setError(reason.message);
         return null;
       }),
-      getRubrics().catch(() => null),
+      getRubrics(key).catch(() => null),
     ]).then(([evalData, rubData]) => {
       if (evalData) {
         setCases(evalData.cases);
@@ -31,18 +42,23 @@ export function EvalPage() {
       if (rubData) {
         const list = rubData.rubrics;
         setRubrics(list);
-        const saved = list.find((item) => item.id === localStorage.getItem("keel-eval-rubric"))?.id;
+        const saved = list.find((item) => item.id === localStorage.getItem(rubricKey))?.id;
         const batchRubric = list.find((item) => item.id === evalData?.batch?.rubric?.id)?.id;
         setRubricId(saved ?? batchRubric ?? list[0]?.id ?? "");
       }
     });
-  }, []);
+  }, [key, rubricKey]);
+
+  useEffect(() => {
+    setSelected((current) => (cases.some((item) => item.id === current) ? current : cases[0]?.id ?? ""));
+  }, [cases]);
 
   const current = cases.find((item) => item.id === selected);
-  const left = batch?.results.find((item) => item.caseId === selected && item.profile === "strict");
-  const right = batch?.results.find((item) => item.caseId === selected && item.profile === "loose");
+  const left = batch?.results.find((item) => item.caseId === selected && item.profile === leftProfile);
+  const right = batch?.results.find((item) => item.caseId === selected && item.profile === rightProfile);
   const vote = batch?.votes.find((item) => item.caseId === selected);
   const dims = batch?.rubric?.dimensions ?? fallbackDims;
+  const metricKeys = own ? [] : (spec?.metrics ?? []).filter((name) => name !== "durationMs");
 
   useEffect(() => {
     setNote(vote?.note ?? "");
@@ -53,7 +69,7 @@ export function EvalPage() {
     setBusy(true);
     setError("");
     try {
-      setBatch(await runEvals(rubricId || undefined));
+      setBatch(await runEvals(rubricId || undefined, key));
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -63,14 +79,14 @@ export function EvalPage() {
 
   async function voteFor(choice: "left" | "same" | "right") {
     if (!batch) return;
-    setBatch(await saveVote({ batchId: batch.id, caseId: selected, vote: choice, note }));
+    setBatch(await saveVote({ batchId: batch.id, caseId: selected, vote: choice, note, suite: key }));
   }
 
   async function override(input: { caseId: string; profile: string; scores?: Record<string, number>; reason?: string; clear?: boolean }) {
     setBusy(true);
     setError("");
     try {
-      setBatch(await saveOverride(input));
+      setBatch(await saveOverride({ ...input, suite: key }));
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -82,7 +98,7 @@ export function EvalPage() {
     setBusy(true);
     setError("");
     try {
-      await saveGold(input);
+      await saveGold({ ...input, suite: key });
       return true;
     } catch (reason) {
       setError((reason as Error).message);
@@ -99,7 +115,7 @@ export function EvalPage() {
       return;
     }
     try {
-      setHits(await searchCases(q));
+      setHits(await searchCases(q, key));
     } catch (reason) {
       setError((reason as Error).message);
     }
@@ -110,21 +126,24 @@ export function EvalPage() {
       <header className="eval-head">
         <div>
           <p className="eyebrow">
-            {batch ? `${batch.id} · ${batch.createdAt.slice(0, 16).replace("T", " ")}` : "还没有批次"}
+            {batch ? `${batch.id} · ${localStamp(batch.createdAt)}` : "还没有批次"}
             {batch?.rubric ? ` · rubric ${batch.rubric.name} v${batch.rubric.version}` : ""}
-            {batch?.stats ? ` · ${batch.stats.total} 任务 · 并发 ${batch.stats.concurrency} · 令牌桶 ${batch.stats.capacity}/${batch.stats.refillPerSec}/s · 用时 ${(batch.stats.durationMs / 1000).toFixed(1)}s` : ""}
+            {batch?.stats && own
+              ? ` · ${batch.stats.total} 任务 · 并发 ${batch.stats.concurrency} · 令牌桶 ${batch.stats.capacity}/${batch.stats.refillPerSec}/s · 用时 ${(batch.stats.durationMs / 1000).toFixed(1)}s`
+              : ""}
+            {!own && batch ? ` · 来自 ${batch.label || key} · ${batch.results.length} 条记账` : ""}
           </p>
-          <h1>同一工单，两套模型行为</h1>
+          <h1>{own ? "同一工单，两套模型行为" : `同一用例，${leftProfile} vs ${rightProfile} · ${spec?.label ?? key}`}</h1>
         </div>
         <div className="head-actions">
           {rubrics.length > 0 && (
             <label className="rubric-pick">
-              <span>按此规则跑</span>
+              <span>{own ? "按此规则跑" : "该场景生效规则"}</span>
               <select
                 value={rubricId}
                 onChange={(event) => {
                   setRubricId(event.target.value);
-                  localStorage.setItem("keel-eval-rubric", event.target.value);
+                  localStorage.setItem(rubricKey, event.target.value);
                 }}
                 disabled={busy}
               >
@@ -137,14 +156,22 @@ export function EvalPage() {
             </label>
           )}
           {batch && (
-            <a className="ghost-button" href={exportCsvUrl()}>
+            <a className="ghost-button" href={exportCsvUrl(key)}>
               导出 CSV
             </a>
           )}
-          <button className="primary" onClick={rerun} disabled={busy}>{busy ? "跑测中" : "再跑一轮"}</button>
+          <button className="primary" onClick={rerun} disabled={busy || !own} title={own ? "" : "外部场景的跑测在调用方，这里只读账本"}>
+            {busy ? "跑测中" : own ? "再跑一轮" : "跑测在调用方"}
+          </button>
         </div>
       </header>
       {error && <p className="banner">{error}</p>}
+      {!own && (
+        <p className="hint">
+          这批结果由 {spec?.label ?? key} 提交：跑测在调用方那边，它把每个用例的轨迹指标推过来，按 {batch?.rubric?.name ?? "该场景 rubric"} 逐维评级记账。
+          改分、金标、裁决都记在 Keel 这一侧，调用方只缓存批次不改口径。
+        </p>
+      )}
       <div className="eval-grid">
         <div className="case-col">
           <div className="case-search">
@@ -175,14 +202,14 @@ export function EvalPage() {
           )}
           <div className="case-table">
           {cases.map((item) => {
-            const strict = batch?.results.find((result) => result.caseId === item.id && result.profile === "strict");
-            const loose = batch?.results.find((result) => result.caseId === item.id && result.profile === "loose");
+            const a = batch?.results.find((result) => result.caseId === item.id && result.profile === leftProfile);
+            const b = batch?.results.find((result) => result.caseId === item.id && result.profile === rightProfile);
             return (
               <button key={item.id} className={item.id === selected ? "case-row active" : "case-row"} onClick={() => setSelected(item.id)}>
-                <span>{item.id}</span>
+                {item.title !== item.id && <span>{item.id}</span>}
                 <strong>{item.title}</strong>
-                <em>{strict ? scoreLine(eff(strict), dims) + (strict.override ? " ·人工" : "") : "—"}</em>
-                <em className="dim">{loose ? scoreLine(eff(loose), dims) + (loose.override ? " ·人工" : "") : "—"}</em>
+                <em>{a ? scoreLine(eff(a), dims) + (a.override ? " ·人工" : "") : "—"}</em>
+                <em className="dim">{b ? scoreLine(eff(b), dims) + (b.override ? " ·人工" : "") : "—"}</em>
               </button>
             );
           })}
@@ -192,8 +219,8 @@ export function EvalPage() {
           <section className="compare">
             <p className="stake">{current.stake}</p>
             <div className="pair">
-              <ResultCard title="严格演示" result={left} dims={dims} busy={busy} onOverride={override} onGold={markGold} />
-              <ResultCard title="松散对照" result={right} dims={dims} busy={busy} onOverride={override} onGold={markGold} />
+              <ResultCard title={own ? "严格演示" : leftProfile} result={left} dims={dims} busy={busy} metricKeys={metricKeys} onOverride={override} onGold={markGold} />
+              <ResultCard title={own ? "松散对照" : rightProfile} result={right} dims={dims} busy={busy} metricKeys={metricKeys} onOverride={override} onGold={markGold} />
             </div>
             <div className="gsb">
               <p>哪边更能交给用户？</p>
@@ -248,6 +275,7 @@ function ResultCard({
   result,
   dims,
   busy,
+  metricKeys,
   onOverride,
   onGold,
 }: {
@@ -255,6 +283,7 @@ function ResultCard({
   result?: EvalResult;
   dims: { key: string; label: string }[];
   busy: boolean;
+  metricKeys: string[];
   onOverride: (input: { caseId: string; profile: string; scores?: Record<string, number>; reason?: string; clear?: boolean }) => void;
   onGold: (input: { caseId: string; profile: string; scores: Scores; note: string }) => Promise<boolean>;
 }) {
@@ -265,7 +294,7 @@ function ResultCard({
   const [goldNote, setGoldNote] = useState("");
   const [goldDone, setGoldDone] = useState(false);
   if (!result) return <article className="result"><header>{title}</header><p>这一轮还没有结果。</p></article>;
-  const spans = result.metrics.finalIssues.map((issue) => issue.span);
+  const spans = (result.metrics.finalIssues ?? []).map((issue) => issue.span);
   const override = result.override;
   function startEdit() {
     setDraft({ ...result!.scores, ...(result!.override?.scores ?? {}) });
@@ -288,8 +317,18 @@ function ResultCard({
           <span key={tag} className={tag === "通过" ? "tag ok" : "tag"}>{tag}</span>
         ))}
       </div>
+      {metricKeys.length > 0 && (
+        <p className="tags metric-line">
+          <span className="dim">送来的指标</span>
+          {metricKeys.map((name) => (
+            <span key={name} className="tag">
+              {metricLabels[name] ?? name} {Number((result.metrics as Record<string, unknown>)[name] ?? 0)}
+            </span>
+          ))}
+        </p>
+      )}
       <p className="reply"><Marked text={result.reply || "没有形成回复"} spans={spans} /></p>
-      {result.draft !== result.reply && <p className="draft-note">草稿：{result.draft}</p>}
+      {!!result.draft && result.draft !== result.reply && <p className="draft-note">草稿：{result.draft}</p>}
       {open ? (
         <div className="override-box">
           <div className="override-dims">

@@ -71,30 +71,32 @@ function around(text: string, needle: string) {
   return `${start > 0 ? "…" : ""}${text.slice(start, idx)}[${needle}]${text.slice(idx + needle.length, idx + needle.length + 44)}`;
 }
 
-export function searchCases(db: DatabaseSync, query: string, limit = 10): CaseHit[] {
+export function searchCases(db: DatabaseSync, query: string, limit = 10, suite = "keel"): CaseHit[] {
   const q = query.trim();
   if (!q) return [];
   const size = Math.min(Math.max(Math.trunc(limit) || 1, 1), 50);
+  // case_fts 没有 suite 列，场景靠 batch 反查：外部场景的批次不该混进本页的检索结果
+  const scope = `JOIN eval_batches b ON b.id = case_fts.batch_id AND b.suite = ?`;
   if (q.length >= MIN_TRIGRAM) {
     const phrase = `"${q.replaceAll('"', '""')}"`;
     const rows = db
       .prepare(
-        `SELECT batch_id, case_id, profile, title, tags,
+        `SELECT case_fts.batch_id, case_fts.case_id, case_fts.profile, case_fts.title, case_fts.tags,
                 snippet(case_fts, 5, '[', ']', '…', 12) AS snippet,
                 bm25(case_fts) AS rank
-         FROM case_fts WHERE case_fts MATCH ? ORDER BY rank LIMIT ?`,
+         FROM case_fts ${scope} WHERE case_fts MATCH ? ORDER BY rank LIMIT ?`,
       )
-      .all(phrase, size) as RawRow[];
+      .all(suite, phrase, size) as RawRow[];
     return rows.map(toHit);
   }
   const like = `%${q.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
   const rows = db
     .prepare(
-      `SELECT batch_id, case_id, profile, title, tags, reply, 0 AS rank
-       FROM case_fts
-       WHERE title LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR reply LIKE ? ESCAPE '\\' OR draft LIKE ? ESCAPE '\\'
+      `SELECT case_fts.batch_id, case_fts.case_id, case_fts.profile, case_fts.title, case_fts.tags, case_fts.reply, 0 AS rank
+       FROM case_fts ${scope}
+       WHERE case_fts.title LIKE ? ESCAPE '\\' OR case_fts.tags LIKE ? ESCAPE '\\' OR case_fts.reply LIKE ? ESCAPE '\\' OR case_fts.draft LIKE ? ESCAPE '\\'
        LIMIT ?`,
     )
-    .all(like, like, like, like, size) as RawRow[];
+    .all(suite, like, like, like, like, size) as RawRow[];
   return rows.map((row) => ({ ...toHit(row), snippet: around(row.reply ?? "", q) }));
 }
