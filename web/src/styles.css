@@ -1414,6 +1414,15 @@ main {
   gap: 8px;
 }
 
+.gold-row .override-box {
+  width: 100%;
+}
+
+.gold-row textarea {
+  min-height: 84px;
+  width: 100%;
+}
+
 .gold-hint {
   font-size: 12px;
   color: var(--ink-faint);

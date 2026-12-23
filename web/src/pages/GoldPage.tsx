@@ -19,7 +19,14 @@ export function GoldPage() {
 
   useEffect(() => {
     getGold()
-      .then((data) => setGold(data.gold))
+      .then((data) => {
+        setGold(data.gold);
+        if (data.gold.length > 0) {
+          runCalibration()
+            .then(setReport)
+            .catch(() => {});
+        }
+      })
       .catch((reason: Error) => setError(reason.message));
   }, []);
 
