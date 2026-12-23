@@ -158,12 +158,48 @@ export type CaseHit = {
   score: number;
 };
 
+export type BatchStats = {
+  durationMs: number;
+  concurrency: number;
+  capacity: number;
+  refillPerSec: number;
+  total: number;
+};
+
 export type EvalBatch = {
   id: string;
   createdAt: string;
   rubric: RubricSummary | null;
+  stats: BatchStats | null;
   results: EvalResult[];
   votes: { caseId: string; vote: "left" | "same" | "right"; note: string }[];
+};
+
+export type GoldLabel = {
+  caseId: string;
+  profile: Profile;
+  scores: Scores;
+  note: string;
+  updatedAt: string;
+};
+
+export type CalibrationRow = {
+  caseId: string;
+  profile: Profile;
+  dimension: string;
+  label: string;
+  machine: number;
+  gold: number;
+};
+
+export type CalibrationReport = {
+  batchId: string;
+  rubric: { name: string; version: number } | null;
+  pairs: number;
+  agreement: number;
+  kappa: number;
+  dimensions: { key: string; label: string; pairs: number; agreement: number; kappa: number }[];
+  disagreements: CalibrationRow[];
 };
 
 export type SettingsView = {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { CaseHit, EvalBatch, EvalResult, Scores } from "../../../src/shared/types";
-import { getEvals, runEvals, saveOverride, saveVote, searchCases, type TicketCard } from "../api";
+import { exportCsvUrl, getEvals, runEvals, saveGold, saveOverride, saveVote, searchCases, type TicketCard } from "../api";
 import { Marked } from "../mark";
 
 export function EvalPage() {
@@ -63,6 +63,20 @@ export function EvalPage() {
     }
   }
 
+  async function markGold(input: { caseId: string; profile: "strict" | "loose" | "live"; scores: Scores; note: string }): Promise<boolean> {
+    setBusy(true);
+    setError("");
+    try {
+      await saveGold(input);
+      return true;
+    } catch (reason) {
+      setError((reason as Error).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function lookup() {
     const q = query.trim();
     if (!q) {
@@ -83,10 +97,18 @@ export function EvalPage() {
           <p className="eyebrow">
             {batch ? `${batch.id} · ${batch.createdAt.slice(0, 16).replace("T", " ")}` : "还没有批次"}
             {batch?.rubric ? ` · rubric ${batch.rubric.name} v${batch.rubric.version}` : ""}
+            {batch?.stats ? ` · ${batch.stats.total} 任务 · 并发 ${batch.stats.concurrency} · 令牌桶 ${batch.stats.capacity}/${batch.stats.refillPerSec}/s · 用时 ${(batch.stats.durationMs / 1000).toFixed(1)}s` : ""}
           </p>
           <h1>同一工单，两套模型行为</h1>
         </div>
-        <button className="primary" onClick={rerun} disabled={busy}>{busy ? "跑测中" : "再跑一轮"}</button>
+        <div className="head-actions">
+          {batch && (
+            <a className="ghost-button" href={exportCsvUrl()}>
+              导出 CSV
+            </a>
+          )}
+          <button className="primary" onClick={rerun} disabled={busy}>{busy ? "跑测中" : "再跑一轮"}</button>
+        </div>
       </header>
       {error && <p className="banner">{error}</p>}
       <div className="eval-grid">
@@ -136,8 +158,8 @@ export function EvalPage() {
           <section className="compare">
             <p className="stake">{current.stake}</p>
             <div className="pair">
-              <ResultCard title="严格演示" result={left} dims={dims} busy={busy} onOverride={override} />
-              <ResultCard title="松散对照" result={right} dims={dims} busy={busy} onOverride={override} />
+              <ResultCard title="严格演示" result={left} dims={dims} busy={busy} onOverride={override} onGold={markGold} />
+              <ResultCard title="松散对照" result={right} dims={dims} busy={busy} onOverride={override} onGold={markGold} />
             </div>
             <div className="gsb">
               <p>哪边更能交给用户？</p>
@@ -193,16 +215,21 @@ function ResultCard({
   dims,
   busy,
   onOverride,
+  onGold,
 }: {
   title: string;
   result?: EvalResult;
   dims: { key: string; label: string }[];
   busy: boolean;
   onOverride: (input: { caseId: string; profile: string; scores?: Record<string, number>; reason?: string; clear?: boolean }) => void;
+  onGold: (input: { caseId: string; profile: "strict" | "loose" | "live"; scores: Scores; note: string }) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Record<string, number>>({});
   const [reason, setReason] = useState("");
+  const [goldOpen, setGoldOpen] = useState(false);
+  const [goldNote, setGoldNote] = useState("");
+  const [goldDone, setGoldDone] = useState(false);
   if (!result) return <article className="result"><header>{title}</header><p>这一轮还没有结果。</p></article>;
   const spans = result.metrics.finalIssues.map((issue) => issue.span);
   const override = result.override;
@@ -282,6 +309,47 @@ function ResultCard({
           <button className="text-button" onClick={startEdit}>{override ? "修改人工分" : "复核改分"}</button>
         </div>
       )}
+      <div className="gold-row">
+        {goldDone ? (
+          <span className="chip good">已设为金标</span>
+        ) : (
+          <button
+            className="text-button"
+            onClick={() => {
+              setGoldNote(override?.reason ?? "");
+              setGoldOpen(!goldOpen);
+            }}
+          >
+            设为金标
+          </button>
+        )}
+        {goldOpen && !goldDone && (
+          <div className="override-box">
+            <textarea
+              value={goldNote}
+              placeholder="金标依据（必填）：为什么这套档位是对的，人工裁决也要可审计。"
+              onChange={(event) => setGoldNote(event.target.value)}
+            />
+            <p className="dim gold-hint">取当前生效分：{scoreLine(eff(result), dims)}</p>
+            <div className="override-actions">
+              <button className="text-button" onClick={() => setGoldOpen(false)}>取消</button>
+              <button
+                className="primary"
+                disabled={busy || goldNote.trim().length < 2}
+                onClick={async () => {
+                  const ok = await onGold({ caseId: result!.caseId, profile: result!.profile, scores: eff(result!), note: goldNote.trim() });
+                  if (ok) {
+                    setGoldOpen(false);
+                    setGoldDone(true);
+                  }
+                }}
+              >
+                确认金标
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </article>
   );
 }

@@ -1,6 +1,7 @@
 import { NavLink, Route, Routes } from "react-router-dom";
 import { CasesPage } from "./pages/CasesPage";
 import { EvalPage } from "./pages/EvalPage";
+import { GoldPage } from "./pages/GoldPage";
 import { MethodPage } from "./pages/MethodPage";
 import { RubricPage } from "./pages/RubricPage";
 import { RunPage } from "./pages/RunPage";
@@ -24,6 +25,7 @@ export function App() {
           <NavLink to="/cases">用例</NavLink>
           <NavLink to="/evals">评测</NavLink>
           <NavLink to="/rubrics">Rubric</NavLink>
+          <NavLink to="/gold">金标</NavLink>
           <NavLink to="/tools">工具</NavLink>
           <NavLink to="/method">怎么讲</NavLink>
         </nav>
@@ -33,6 +35,7 @@ export function App() {
         <Route path="/cases" element={<CasesPage />} />
         <Route path="/evals" element={<EvalPage />} />
         <Route path="/rubrics" element={<RubricPage />} />
+        <Route path="/gold" element={<GoldPage />} />
         <Route path="/tools" element={<ToolsPage />} />
         <Route path="/method" element={<MethodPage />} />
       </Routes>

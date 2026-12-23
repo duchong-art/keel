@@ -1,4 +1,4 @@
-import type { CaseHit, EvalBatch, Profile, RescoreReport, Rubric, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
+import type { CalibrationReport, CaseHit, EvalBatch, GoldLabel, Profile, RescoreReport, Rubric, Scores, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
 
 export type TicketCard = {
   id: string;
@@ -147,6 +147,38 @@ export async function saveOverride(input: { caseId: string; profile: string; sco
   });
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<EvalBatch>;
+}
+
+export async function getGold() {
+  const response = await fetch("/api/gold");
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<{ gold: GoldLabel[] }>;
+}
+
+export async function saveGold(input: { caseId: string; profile: Profile; scores: Scores; note: string }) {
+  const response = await fetch("/api/gold", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<{ gold: GoldLabel[] }>;
+}
+
+export async function deleteGold(caseId: string, profile: Profile) {
+  const response = await fetch(`/api/gold/${caseId}/${profile}`, { method: "DELETE" });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<{ gold: GoldLabel[] }>;
+}
+
+export async function runCalibration() {
+  const response = await fetch("/api/calibration", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<CalibrationReport>;
+}
+
+export function exportCsvUrl() {
+  return "/api/evals/export";
 }
 
 export async function getSettings() {

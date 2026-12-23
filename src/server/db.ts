@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
-import type { EvalResult, Profile, RubricSummary, RunMetrics, RunSummary, ScoreOverride, Scores, Ticket, TraceEvent } from "../shared/types.js";
+import type { BatchStats, EvalResult, Profile, RubricSummary, RunMetrics, RunSummary, ScoreOverride, Scores, Ticket, TraceEvent } from "../shared/types.js";
 import { scripts } from "./fixtures.js";
 import { countCases, ensureCaseIndex, indexCase } from "./search.js";
 
@@ -62,6 +62,7 @@ addColumn("eval_results", "required_tools", "TEXT");
 addColumn("eval_results", "override_scores", "TEXT");
 addColumn("eval_results", "override_reason", "TEXT");
 addColumn("eval_results", "override_at", "TEXT");
+addColumn("eval_batches", "stats", "TEXT");
 
 export function saveRun(run: RunSummary, events: TraceEvent[]) {
   db.prepare(
@@ -166,14 +167,14 @@ export function backfillCaseIndex() {
   }
 }
 
-export function createBatch(id: string, createdAt: string, rubricId: string) {
-  db.prepare(`INSERT INTO eval_batches (id, created_at, rubric_id) VALUES (?, ?, ?)`).run(id, createdAt, rubricId);
+export function createBatch(id: string, createdAt: string, rubricId: string, stats: BatchStats) {
+  db.prepare(`INSERT INTO eval_batches (id, created_at, rubric_id, stats) VALUES (?, ?, ?, ?)`).run(id, createdAt, rubricId, JSON.stringify(stats));
 }
 
 export function latestBatch() {
   const batch = db
-    .prepare(`SELECT id, created_at, rubric_id FROM eval_batches ORDER BY created_at DESC LIMIT 1`)
-    .get() as { id: string; created_at: string; rubric_id: string | null } | undefined;
+    .prepare(`SELECT id, created_at, rubric_id, stats FROM eval_batches ORDER BY created_at DESC LIMIT 1`)
+    .get() as { id: string; created_at: string; rubric_id: string | null; stats: string | null } | undefined;
   if (!batch) return null;
   let rubric: RubricSummary | null = null;
   if (batch.rubric_id) {
@@ -211,6 +212,7 @@ export function latestBatch() {
     id: batch.id,
     createdAt: batch.created_at,
     rubric,
+    stats: batch.stats ? (JSON.parse(batch.stats) as BatchStats) : null,
     results: results.map(
       (row): EvalResult => ({
         id: row.id,

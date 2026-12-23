@@ -8,6 +8,8 @@ import { activeCases, ensureCases, importCases, listCases, loadRegistry, removeC
 import { backfillCaseIndex, createBatch, db, hasRuns, latestBatch, latestRun, saveEvalResult, saveRun, saveVote, setScoreOverride } from "./db.js";
 import { scripts } from "./fixtures.js";
 import { executeRun } from "./runtime.js";
+import { TokenBucket, rateLimitedPool } from "./queue.js";
+import { calibrate, deleteGold, ensureGold, listGold, upsertGold, validateGold } from "./gold.js";
 import { activeRubric, ensureRubrics, listRubrics, rescoreBatch, rubricById, saveRubric } from "./rubric.js";
 import { searchCases } from "./search.js";
 import { scoreRun } from "./score.js";
@@ -119,6 +121,43 @@ app.post("/api/evals", async (c) => {
   return c.json(batch);
 });
 
+app.get("/api/evals/export", (c) => {
+  const csv = evalCsv(c.req.query("batchId") || undefined);
+  if (!csv) return c.json({ error: "批次不存在" }, 404);
+  c.header("Content-Type", "text/csv; charset=utf-8");
+  c.header("Content-Disposition", `attachment; filename="keel-eval.csv"`);
+  return c.body(csv);
+});
+
+app.get("/api/gold", (c) => {
+  return c.json({ gold: listGold(db) });
+});
+
+app.put("/api/gold", async (c) => {
+  const body = await c.req.json<unknown>();
+  const check = validateGold(body);
+  if (!check.ok) return c.json({ error: check.error }, 400);
+  const value = body as { caseId: string; profile: "strict" | "loose" | "live"; scores: Record<string, number>; note: string };
+  upsertGold(db, { caseId: value.caseId, profile: value.profile, scores: value.scores, note: value.note.trim() });
+  return c.json({ gold: listGold(db) });
+});
+
+app.delete("/api/gold/:caseId/:profile", (c) => {
+  const changes = deleteGold(db, c.req.param("caseId"), c.req.param("profile") as "strict" | "loose" | "live");
+  if (!changes) return c.json({ error: "金标不存在" }, 404);
+  return c.json({ gold: listGold(db) });
+});
+
+app.post("/api/calibration", async (c) => {
+  const body = await c.req.json<{ batchId?: string }>().catch(() => ({} as { batchId?: string }));
+  const batchId = body.batchId || latestBatch()?.id;
+  if (!batchId) return c.json({ error: "还没有批次，先跑一轮评测" }, 400);
+  const report = calibrate(db, batchId);
+  if (!report) return c.json({ error: "批次不存在" }, 404);
+  if (!report.pairs) return c.json({ error: "金标集为空或与该批次无交集，先在评测页标金标" }, 400);
+  return c.json(report);
+});
+
 app.get("/api/cases/search", (c) => {
   const q = c.req.query("q") ?? "";
   const raw = Number(c.req.query("limit"));
@@ -201,33 +240,78 @@ app.post("/api/runs", async (c) => {
   });
 });
 
+const EVAL_CONCURRENCY = 4;
+const EVAL_BUCKET_CAPACITY = 4;
+const EVAL_REFILL_PER_SEC = 8;
+
 async function runEvalBatch() {
   const rubric = activeRubric(db);
   const batchId = `batch_${randomUUID().slice(0, 8)}`;
   const createdAt = new Date().toISOString();
-  createBatch(batchId, createdAt, rubric.id);
+  const jobs: { ticket: Ticket; profile: "strict" | "loose" }[] = [];
   for (const record of activeCases()) {
     const { strict: _strict, loose: _loose, ...ticket } = record.script;
-    for (const profile of ["strict", "loose"] as const) {
-      const runId = `eval_${randomUUID().slice(0, 8)}`;
-      const result = await executeRun({ ticket, profile, runId, fast: true });
-      const scored = scoreRun({ reply: result.reply, requiredTools: ticket.requiredTools, metrics: result.metrics, rubric });
-      saveEvalResult({
-        batchId,
-        caseId: ticket.id,
-        title: ticket.title,
-        profile,
-        model: result.model,
-        reply: result.reply,
-        draft: result.draft,
-        metrics: result.metrics,
-        scores: scored.scores,
-        tags: scored.tags,
-        requiredTools: ticket.requiredTools,
-      });
-    }
+    for (const profile of ["strict", "loose"] as const) jobs.push({ ticket, profile });
   }
+  const startedAt = Date.now();
+  const bucket = new TokenBucket(EVAL_BUCKET_CAPACITY, EVAL_REFILL_PER_SEC);
+  await rateLimitedPool(jobs, EVAL_CONCURRENCY, bucket, async ({ ticket, profile }) => {
+    const runId = `eval_${randomUUID().slice(0, 8)}`;
+    const result = await executeRun({ ticket, profile, runId, fast: true });
+    const scored = scoreRun({ reply: result.reply, requiredTools: ticket.requiredTools, metrics: result.metrics, rubric });
+    saveEvalResult({
+      batchId,
+      caseId: ticket.id,
+      title: ticket.title,
+      profile,
+      model: result.model,
+      reply: result.reply,
+      draft: result.draft,
+      metrics: result.metrics,
+      scores: scored.scores,
+      tags: scored.tags,
+      requiredTools: ticket.requiredTools,
+    });
+  });
+  createBatch(batchId, createdAt, rubric.id, {
+    durationMs: Date.now() - startedAt,
+    concurrency: EVAL_CONCURRENCY,
+    capacity: EVAL_BUCKET_CAPACITY,
+    refillPerSec: EVAL_REFILL_PER_SEC,
+    total: jobs.length,
+  });
   return latestBatch();
+}
+
+function evalCsv(batchId?: string) {
+  const batch = latestBatch();
+  if (!batch || (batchId && batch.id !== batchId)) return null;
+  const dims = batch.rubric?.dimensions ?? [];
+  const sample = batch.results[0];
+  const keys = dims.length ? dims.map((item) => item.key) : sample ? Object.keys(sample.scores) : [];
+  const labels = dims.length ? dims : keys.map((key) => ({ key, label: key }));
+  const header = [
+    "batch_id", "case_id", "profile", "model",
+    ...labels.map((item) => `machine_${item.key}`),
+    ...labels.map((item) => `human_${item.key}`),
+    "override_reason", "tags", "vote", "vote_note",
+  ];
+  const esc = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+  const lines = [header.join(",")];
+  for (const result of batch.results) {
+    const vote = batch.votes.find((item) => item.caseId === result.caseId);
+    lines.push(
+      [
+        batch.id, result.caseId, result.profile, result.model,
+        ...keys.map((key) => result.scores[key] ?? ""),
+        ...keys.map((key) => result.override?.scores[key] ?? ""),
+        result.override?.reason ?? "",
+        result.tags.join("|"),
+        vote?.vote ?? "", vote?.note ?? "",
+      ].map(esc).join(","),
+    );
+  }
+  return lines.join("\n");
 }
 
 async function seed() {
@@ -256,6 +340,7 @@ async function seed() {
 ensureCases(db);
 loadRegistry(db);
 ensureRubrics(db);
+ensureGold(db);
 backfillCaseIndex();
 await seed();
 
