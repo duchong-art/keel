@@ -12,6 +12,7 @@ export function EvalPage() {
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<CaseHit[] | null>(null);
+  const [choice, setChoice] = useState<"left" | "same" | "right" | null>(null);
 
   useEffect(() => {
     getEvals()
@@ -30,6 +31,7 @@ export function EvalPage() {
 
   useEffect(() => {
     setNote(vote?.note ?? "");
+    setChoice(null);
   }, [vote?.note, selected]);
 
   async function rerun() {
@@ -140,16 +142,25 @@ export function EvalPage() {
             <div className="gsb">
               <p>哪边更能交给用户？</p>
               <div>
-                <button className={vote?.vote === "left" ? "on" : ""} onClick={() => voteFor("left")}>左边更好</button>
-                <button className={vote?.vote === "same" ? "on" : ""} onClick={() => voteFor("same")}>差不多</button>
-                <button className={vote?.vote === "right" ? "on" : ""} onClick={() => voteFor("right")}>右边更好</button>
+                <button className={(choice ?? vote?.vote) === "left" ? "on" : ""} onClick={() => setChoice("left")}>左边更好</button>
+                <button className={(choice ?? vote?.vote) === "same" ? "on" : ""} onClick={() => setChoice("same")}>差不多</button>
+                <button className={(choice ?? vote?.vote) === "right" ? "on" : ""} onClick={() => setChoice("right")}>右边更好</button>
               </div>
               <textarea
                 value={note}
                 placeholder="记下分歧：幻觉、工具没修好，还是禁词没删。"
                 onChange={(event) => setNote(event.target.value)}
-                onBlur={() => vote && voteFor(vote.vote)}
               />
+              <div className="gsb-actions">
+                {vote && !choice && <span className="dim">已记录：{voteLabel(vote.vote)}，可改选后重新提交</span>}
+                <button
+                  className="primary"
+                  disabled={!choice || busy}
+                  onClick={() => choice && voteFor(choice)}
+                >
+                  {busy ? "提交中" : "提交裁决"}
+                </button>
+              </div>
             </div>
           </section>
         )}
@@ -160,6 +171,10 @@ export function EvalPage() {
 
 function scoreLine(scores: Scores, dims: { key: string; label: string }[]) {
   return dims.map((dimension) => `${dimension.label} ${scores[dimension.key] ?? "–"}`).join(" · ");
+}
+
+function voteLabel(vote: "left" | "same" | "right") {
+  return vote === "left" ? "左边更好" : vote === "right" ? "右边更好" : "差不多";
 }
 
 function eff(result: EvalResult): Scores {

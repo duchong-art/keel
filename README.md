@@ -2,7 +2,7 @@
 
 **玻璃盒 Agent 工作台** —— 一个把「Agent 跑起来之后会发生什么」全部摊开看的演示系统。
 
-不做聊天机器人，不做第 N 个 RAG Demo。Keel 用四个虚构的客服工单当剧本，演示 Agent 工程里真正容易翻车的四件事：
+不做聊天机器人，不做第 N 个 RAG Demo。Keel 用一组虚构的客服工单当剧本（内置四个，用例页可 JSONL 扩充），演示 Agent 工程里真正容易翻车的四件事：
 
 1. **工具参数坏了怎么修** —— 模型吐出包在 Markdown 围栏里、带尾逗号的 JSON。运行时剥壳 → `JSON.parse` → AJV Schema 校验，不合法就把结构化错误交回模型，有界重试（最多 2 次），坏参数永远打不到后端。
 2. **写操作怎么只发生一次** —— 唯一的写工具 `update_address` 带超时注入。超时重放使用运行时按 `runId + 工具名 + 参数` 派生的幂等键，命中缓存直接折叠，不让模型自己编键。
@@ -46,7 +46,7 @@ src/server/
   critic.ts             规则批评器：证据核对 + 禁词核对（不调模型）
   tools.ts              三个工具：2 只读 + 1 幂等写（含超时注入）
   providers.ts          剧本模型（strict/loose，确定性）与 OpenAI 兼容 provider
-  fixtures.ts           四个工单剧本，每个都有可复现的失败路径
+  fixtures.ts           内置工单剧本，每个都有可复现的失败路径（用例页可 JSONL 扩充）
   score.ts              打分入口：委托当前生效的 rubric 版本
   rubric.ts             rubric 引擎：判定条件 DSL + 严重度映射 + 版本化落库 + 批次只读重算
   db.ts                 node:sqlite，runs / events / eval / votes / rubrics 持久化

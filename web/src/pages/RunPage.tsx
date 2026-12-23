@@ -104,7 +104,7 @@ export function RunPage() {
   return (
     <main className="workspace">
       <aside className="rail">
-        <p className="eyebrow">四张工单，同一套运行时</p>
+        <p className="eyebrow">{tickets.length} 张工单，同一套运行时</p>
         {tickets.map((ticket) => (
           <button
             key={ticket.id}
