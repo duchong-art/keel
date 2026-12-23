@@ -841,9 +841,9 @@ main {
 /* ---------- doc pages ---------- */
 
 .doc {
-  max-width: 980px;
+  max-width: 1680px;
   margin: 0 auto;
-  padding: 40px 28px 80px;
+  padding: 22px 28px 80px;
   width: 100%;
 }
 
