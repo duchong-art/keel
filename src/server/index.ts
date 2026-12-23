@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { randomUUID } from "node:crypto";
-import type { Profile, RunSummary, Ticket } from "../shared/types.js";
+import type { Profile, Rubric, RunSummary, Ticket } from "../shared/types.js";
 import { activeCases, ensureCases, importCases, listCases, loadRegistry, removeCase, scriptById, setCaseEnabled } from "./cases.js";
 import { backfillCaseIndex, createBatch, db, hasRuns, latestBatch, latestRun, saveEvalResult, saveRun, saveVote, setScoreOverride } from "./db.js";
 import { scripts } from "./fixtures.js";
@@ -117,7 +117,16 @@ app.post("/api/rubrics/rescore", async (c) => {
 });
 
 app.post("/api/evals", async (c) => {
-  const batch = await runEvalBatch();
+  const body = await c.req.json<{ rubricId?: string }>().catch(() => ({} as { rubricId?: string }));
+  let rubric: Rubric;
+  if (body.rubricId) {
+    const picked = rubricById(db, body.rubricId);
+    if (!picked) return c.json({ error: "rubric 不存在" }, 404);
+    rubric = picked;
+  } else {
+    rubric = activeRubric(db);
+  }
+  const batch = await runEvalBatch(rubric);
   return c.json(batch);
 });
 
@@ -244,8 +253,7 @@ const EVAL_CONCURRENCY = 4;
 const EVAL_BUCKET_CAPACITY = 4;
 const EVAL_REFILL_PER_SEC = 8;
 
-async function runEvalBatch() {
-  const rubric = activeRubric(db);
+async function runEvalBatch(rubric: Rubric) {
   const batchId = `batch_${randomUUID().slice(0, 8)}`;
   const createdAt = new Date().toISOString();
   const jobs: { ticket: Ticket; profile: "strict" | "loose" }[] = [];
@@ -334,7 +342,7 @@ async function seed() {
       result.events,
     );
   }
-  await runEvalBatch();
+  await runEvalBatch(activeRubric(db));
 }
 
 ensureCases(db);

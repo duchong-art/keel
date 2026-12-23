@@ -116,8 +116,12 @@ export async function deleteCase(id: string) {
   return response.json() as Promise<{ cases: CaseAdminCard[] }>;
 }
 
-export async function runEvals() {
-  const response = await fetch("/api/evals", { method: "POST" });
+export async function runEvals(rubricId?: string) {
+  const response = await fetch("/api/evals", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(rubricId ? { rubricId } : {}),
+  });
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<EvalBatch>;
 }

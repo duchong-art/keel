@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import type { CaseHit, EvalBatch, EvalResult, Scores } from "../../../src/shared/types";
-import { exportCsvUrl, getEvals, runEvals, saveGold, saveOverride, saveVote, searchCases, type TicketCard } from "../api";
+import type { CaseHit, EvalBatch, EvalResult, Rubric, Scores } from "../../../src/shared/types";
+import { exportCsvUrl, getEvals, getRubrics, runEvals, saveGold, saveOverride, saveVote, searchCases, type TicketCard } from "../api";
 import { Marked } from "../mark";
 
 export function EvalPage() {
@@ -13,6 +13,8 @@ export function EvalPage() {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<CaseHit[] | null>(null);
   const [choice, setChoice] = useState<"left" | "same" | "right" | null>(null);
+  const [rubrics, setRubrics] = useState<Rubric[]>([]);
+  const [rubricId, setRubricId] = useState("");
 
   useEffect(() => {
     getEvals()
@@ -21,6 +23,12 @@ export function EvalPage() {
         setBatch(data.batch);
       })
       .catch((reason: Error) => setError(reason.message));
+    getRubrics()
+      .then((data) => {
+        setRubrics(data.rubrics);
+        setRubricId(data.rubrics[0]?.id ?? "");
+      })
+      .catch(() => {});
   }, []);
 
   const current = cases.find((item) => item.id === selected);
@@ -38,7 +46,7 @@ export function EvalPage() {
     setBusy(true);
     setError("");
     try {
-      setBatch(await runEvals());
+      setBatch(await runEvals(rubricId || undefined));
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
@@ -102,6 +110,18 @@ export function EvalPage() {
           <h1>同一工单，两套模型行为</h1>
         </div>
         <div className="head-actions">
+          {rubrics.length > 0 && (
+            <label className="rubric-pick">
+              <span>按此规则跑</span>
+              <select value={rubricId} onChange={(event) => setRubricId(event.target.value)} disabled={busy}>
+                {rubrics.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} v{item.version}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {batch && (
             <a className="ghost-button" href={exportCsvUrl()}>
               导出 CSV
