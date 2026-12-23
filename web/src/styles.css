@@ -1041,3 +1041,100 @@ button {
     gap: 12px;
   }
 }
+
+.case-row.admin {
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  column-gap: 12px;
+}
+
+.case-row.admin > span {
+  grid-row: span 1;
+  align-self: center;
+}
+
+.admin-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-main > strong {
+  font-size: 14px;
+}
+
+.admin-main > em {
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--good);
+}
+
+.admin-main > em.dim {
+  color: var(--ink-faint);
+}
+
+.case-row.admin.off {
+  opacity: 0.5;
+}
+
+.case-actions {
+  display: flex;
+  gap: 10px;
+  align-self: center;
+}
+
+.text-button.danger {
+  color: var(--bad);
+}
+
+.import-panel {
+  background: var(--bg-raised);
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  padding: 16px 18px;
+  margin-bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.import-panel textarea {
+  min-height: 150px;
+  background: var(--bg-inset);
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 10px 12px;
+  resize: vertical;
+}
+
+.import-panel textarea:focus {
+  outline: none;
+  border-color: var(--accent-deep);
+}
+
+.import-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.import-result {
+  font-size: 12.5px;
+  color: var(--ink-dim);
+  margin: 0;
+}
+
+.import-result b {
+  color: var(--good);
+  font-weight: 560;
+}
+
+.import-result .rej {
+  color: var(--bad);
+}

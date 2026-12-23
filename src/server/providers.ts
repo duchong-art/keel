@@ -1,5 +1,6 @@
 import type { Issue, Ticket } from "../shared/types.js";
-import { scriptById, type ScriptedTurn } from "./fixtures.js";
+import { scriptById } from "./cases.js";
+import type { ScriptedTurn } from "./fixtures.js";
 import { getTool, toolSpecs } from "./tools.js";
 import { getSettings } from "./settings.js";
 

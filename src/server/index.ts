@@ -4,8 +4,9 @@ import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { randomUUID } from "node:crypto";
 import type { Profile, RunSummary, Ticket } from "../shared/types.js";
+import { activeCases, ensureCases, importCases, listCases, loadRegistry, removeCase, scriptById, setCaseEnabled } from "./cases.js";
 import { backfillCaseIndex, createBatch, db, hasRuns, latestBatch, latestRun, saveEvalResult, saveRun, saveVote } from "./db.js";
-import { scripts, scriptById } from "./fixtures.js";
+import { scripts } from "./fixtures.js";
 import { executeRun } from "./runtime.js";
 import { searchCases } from "./search.js";
 import { scoreRun } from "./score.js";
@@ -22,15 +23,20 @@ function ticketOf(id: string): Ticket | undefined {
   return ticket;
 }
 
+function caseCard(record: ReturnType<typeof listCases>[number]) {
+  const { strict: _strict, loose: _loose, ...ticket } = record.script;
+  return { ...ticket, source: record.source, enabled: record.enabled, updatedAt: record.updatedAt };
+}
+
 app.get("/api/health", (c) => c.json({ ok: true }));
 
 app.get("/api/tickets", (c) => {
   return c.json(
-    scripts.map((script) => ({
-      id: script.id,
-      title: script.title,
-      customer: script.customer,
-      stake: script.stake,
+    activeCases().map((record) => ({
+      id: record.script.id,
+      title: record.script.title,
+      customer: record.script.customer,
+      stake: record.script.stake,
     })),
   );
 });
@@ -55,13 +61,36 @@ app.post("/api/settings", async (c) => {
 });
 
 app.get("/api/evals", (c) => {
-  const cases = scripts.map((script) => ({
-    id: script.id,
-    title: script.title,
-    customer: script.customer,
-    stake: script.stake,
+  const cases = activeCases().map((record) => ({
+    id: record.script.id,
+    title: record.script.title,
+    customer: record.script.customer,
+    stake: record.script.stake,
   }));
   return c.json({ cases, batch: latestBatch() });
+});
+
+app.get("/api/cases", (c) => {
+  return c.json({ cases: listCases(db).map(caseCard) });
+});
+
+app.post("/api/cases/import", async (c) => {
+  const body = await c.req.json<{ jsonl?: string }>();
+  if (!body.jsonl?.trim()) return c.json({ error: "粘贴 JSONL 用例内容" }, 400);
+  return c.json(importCases(db, body.jsonl));
+});
+
+app.post("/api/cases/:id/enabled", async (c) => {
+  const body = await c.req.json<{ enabled?: boolean }>();
+  const ok = setCaseEnabled(db, c.req.param("id"), Boolean(body.enabled));
+  if (!ok) return c.json({ error: "用例不存在" }, 404);
+  return c.json({ cases: listCases(db).map(caseCard) });
+});
+
+app.delete("/api/cases/:id", (c) => {
+  const result = removeCase(db, c.req.param("id"));
+  if (!result.ok) return c.json({ error: result.error }, 400);
+  return c.json({ cases: listCases(db).map(caseCard) });
 });
 
 app.post("/api/evals", async (c) => {
@@ -128,8 +157,8 @@ async function runEvalBatch() {
   const batchId = `batch_${randomUUID().slice(0, 8)}`;
   const createdAt = new Date().toISOString();
   createBatch(batchId, createdAt);
-  for (const script of scripts) {
-    const { strict: _strict, loose: _loose, ...ticket } = script;
+  for (const record of activeCases()) {
+    const { strict: _strict, loose: _loose, ...ticket } = record.script;
     for (const profile of ["strict", "loose"] as const) {
       const runId = `eval_${randomUUID().slice(0, 8)}`;
       const result = await executeRun({ ticket, profile, runId, fast: true });
@@ -174,6 +203,8 @@ async function seed() {
   await runEvalBatch();
 }
 
+ensureCases(db);
+loadRegistry(db);
 backfillCaseIndex();
 await seed();
 

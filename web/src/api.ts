@@ -7,6 +7,21 @@ export type TicketCard = {
   stake: string;
 };
 
+export type CaseAdminCard = {
+  id: string;
+  title: string;
+  customer: string;
+  body: string;
+  stake: string;
+  forbidden: string[];
+  requiredTools: string[];
+  source: "fixture" | "jsonl";
+  enabled: boolean;
+  updatedAt: string;
+};
+
+export type ImportResult = { accepted: string[]; rejected: { line: number; error: string }[] };
+
 async function readError(response: Response) {
   try {
     const body = (await response.json()) as { error?: string };
@@ -38,6 +53,38 @@ export async function getEvals() {
   const response = await fetch("/api/evals");
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<{ cases: TicketCard[]; batch: EvalBatch | null }>;
+}
+
+export async function getCases() {
+  const response = await fetch("/api/cases");
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<{ cases: CaseAdminCard[] }>;
+}
+
+export async function importCases(jsonl: string) {
+  const response = await fetch("/api/cases/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonl }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<ImportResult>;
+}
+
+export async function setCaseEnabled(id: string, enabled: boolean) {
+  const response = await fetch(`/api/cases/${id}/enabled`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<{ cases: CaseAdminCard[] }>;
+}
+
+export async function deleteCase(id: string) {
+  const response = await fetch(`/api/cases/${id}`, { method: "DELETE" });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<{ cases: CaseAdminCard[] }>;
 }
 
 export async function runEvals() {

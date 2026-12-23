@@ -19,6 +19,7 @@ npm run dev        # API :8787 + Web :5173（/api 已代理）
 
 打开 http://127.0.0.1:5173 ：
 
+- **用例** —— 用例存在 SQLite 里，支持 JSONL 批量导入（逐行校验、坏行报行号）、启用/停用、删除导入用例；批量跑测自动覆盖全部启用用例。
 - **运行** —— 选工单、选剖面，SSE 实时播轨迹：校验失败、修复、超时、幂等折叠、批评、修订，按真实顺序出现。
 - **评测** —— 一键重跑整批 strict vs loose，左右并排打分，投 GSB 票并记录分歧原因；检索框按关键词或失效标签全文召回历史案例。
 - **工具** —— 三个工具的 JSON Schema 契约、本进程内的写入记录（播放 K-2033 后能看到被折叠的那次改址）。
@@ -38,6 +39,7 @@ npm run typecheck  # 前后端分别过 tsc --noEmit
 ```
 src/shared/types.ts     前后端共享的事件与指标契约
 src/server/
+  cases.ts              用例库：SQLite 持久化 + JSONL 导入校验 + 启用/停用/删除
   runtime.ts            主循环：plan → tool → validate → repair → critique → revise → reply
   repair.ts             剥壳 / JSON.parse / AJV 校验 / 结构化错误回灌
   critic.ts             规则批评器：证据核对 + 禁词核对（不调模型）
