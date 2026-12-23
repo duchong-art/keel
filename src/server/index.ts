@@ -4,9 +4,10 @@ import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { randomUUID } from "node:crypto";
 import type { Profile, RunSummary, Ticket } from "../shared/types.js";
-import { createBatch, hasRuns, latestBatch, latestRun, saveEvalResult, saveRun, saveVote } from "./db.js";
+import { backfillCaseIndex, createBatch, db, hasRuns, latestBatch, latestRun, saveEvalResult, saveRun, saveVote } from "./db.js";
 import { scripts, scriptById } from "./fixtures.js";
 import { executeRun } from "./runtime.js";
+import { searchCases } from "./search.js";
 import { scoreRun } from "./score.js";
 import { getSettings, updateSettings } from "./settings.js";
 import { listWrites, toolSpecs } from "./tools.js";
@@ -66,6 +67,13 @@ app.get("/api/evals", (c) => {
 app.post("/api/evals", async (c) => {
   const batch = await runEvalBatch();
   return c.json(batch);
+});
+
+app.get("/api/cases/search", (c) => {
+  const q = c.req.query("q") ?? "";
+  const raw = Number(c.req.query("limit"));
+  const hits = searchCases(db, q, Number.isFinite(raw) ? raw : 10);
+  return c.json({ query: q, hits });
 });
 
 app.post("/api/votes", async (c) => {
@@ -129,6 +137,7 @@ async function runEvalBatch() {
       saveEvalResult({
         batchId,
         caseId: ticket.id,
+        title: ticket.title,
         profile,
         model: result.model,
         reply: result.reply,
@@ -165,6 +174,7 @@ async function seed() {
   await runEvalBatch();
 }
 
+backfillCaseIndex();
 await seed();
 
 serve({ fetch: app.fetch, port: 8787, hostname: "127.0.0.1" }, () => {

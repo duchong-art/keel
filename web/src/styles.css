@@ -604,6 +604,53 @@ button {
   gap: 8px;
 }
 
+.case-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.case-search {
+  display: flex;
+  gap: 8px;
+}
+
+.case-search input {
+  flex: 1;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 9px 12px;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.case-search input:focus {
+  outline: none;
+  border-color: var(--accent-deep);
+}
+
+.hit-table {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-left: 2px solid var(--line-soft);
+  padding-left: 10px;
+}
+
+.hit-snippet {
+  color: var(--ink-dim) !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hit-empty {
+  font-size: 12.5px;
+  color: var(--ink-dim);
+  margin: 0;
+}
+
 .case-row {
   text-align: left;
   background: var(--bg-raised);

@@ -2,6 +2,8 @@ import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import type { EvalResult, Profile, RunMetrics, RunSummary, Scores, Ticket, TraceEvent } from "../shared/types.js";
+import { scripts } from "./fixtures.js";
+import { countCases, ensureCaseIndex, indexCase } from "./search.js";
 
 const file = path.join(process.cwd(), "data", "keel.sqlite");
 mkdirSync(path.dirname(file), { recursive: true });
@@ -49,6 +51,7 @@ db.exec(`
     PRIMARY KEY (batch_id, case_id)
   );
 `);
+ensureCaseIndex(db);
 
 export function saveRun(run: RunSummary, events: TraceEvent[]) {
   db.prepare(
@@ -99,6 +102,7 @@ export function latestRun(ticketId: string): { run: RunSummary; events: TraceEve
 export function saveEvalResult(input: {
   batchId: string;
   caseId: string;
+  title: string;
   profile: Profile;
   model: string;
   reply: string;
@@ -121,6 +125,33 @@ export function saveEvalResult(input: {
     JSON.stringify(input.scores),
     JSON.stringify(input.tags),
   );
+  indexCase(db, {
+    batchId: input.batchId,
+    caseId: input.caseId,
+    profile: input.profile,
+    title: input.title,
+    tags: input.tags,
+    reply: input.reply,
+    draft: input.draft,
+  });
+}
+
+export function backfillCaseIndex() {
+  if (countCases(db) > 0) return;
+  const rows = db
+    .prepare(`SELECT batch_id, case_id, profile, reply, draft, tags FROM eval_results ORDER BY id ASC`)
+    .all() as { batch_id: string; case_id: string; profile: Profile; reply: string; draft: string; tags: string }[];
+  for (const row of rows) {
+    indexCase(db, {
+      batchId: row.batch_id,
+      caseId: row.case_id,
+      profile: row.profile,
+      title: scripts.find((script) => script.id === row.case_id)?.title ?? row.case_id,
+      tags: JSON.parse(row.tags) as string[],
+      reply: row.reply,
+      draft: row.draft,
+    });
+  }
 }
 
 export function createBatch(id: string, createdAt: string) {

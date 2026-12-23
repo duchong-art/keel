@@ -94,6 +94,16 @@ export type EvalResult = {
   tags: string[];
 };
 
+export type CaseHit = {
+  batchId: string;
+  caseId: string;
+  profile: Profile;
+  title: string;
+  tags: string[];
+  snippet: string;
+  score: number;
+};
+
 export type EvalBatch = {
   id: string;
   createdAt: string;

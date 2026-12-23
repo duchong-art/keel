@@ -1,4 +1,4 @@
-import type { EvalBatch, Profile, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
+import type { CaseHit, EvalBatch, Profile, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
 
 export type TicketCard = {
   id: string;
@@ -44,6 +44,13 @@ export async function runEvals() {
   const response = await fetch("/api/evals", { method: "POST" });
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<EvalBatch>;
+}
+
+export async function searchCases(query: string) {
+  const response = await fetch(`/api/cases/search?q=${encodeURIComponent(query)}`);
+  if (!response.ok) throw new Error(await readError(response));
+  const body = (await response.json()) as { hits: CaseHit[] };
+  return body.hits;
 }
 
 export async function saveVote(input: { batchId: string; caseId: string; vote: "left" | "same" | "right"; note: string }) {

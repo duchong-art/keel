@@ -1,0 +1,100 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { CaseHit, Profile } from "../shared/types.js";
+
+export type CaseDoc = {
+  batchId: string;
+  caseId: string;
+  profile: Profile;
+  title: string;
+  tags: string[];
+  reply: string;
+  draft: string;
+};
+
+type RawRow = {
+  batch_id: string;
+  case_id: string;
+  profile: Profile;
+  title: string;
+  tags: string;
+  snippet?: string;
+  reply?: string;
+  rank: number;
+};
+
+// trigram 分词要求查询至少 3 个字符，短查询走 LIKE 兜底
+const MIN_TRIGRAM = 3;
+
+export function ensureCaseIndex(db: DatabaseSync) {
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS case_fts USING fts5(
+      batch_id UNINDEXED,
+      case_id UNINDEXED,
+      profile UNINDEXED,
+      title,
+      tags,
+      reply,
+      draft,
+      tokenize = 'trigram'
+    );
+  `);
+}
+
+export function indexCase(db: DatabaseSync, doc: CaseDoc) {
+  db.prepare(
+    `INSERT INTO case_fts (batch_id, case_id, profile, title, tags, reply, draft)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(doc.batchId, doc.caseId, doc.profile, doc.title, doc.tags.join(" "), doc.reply, doc.draft);
+}
+
+export function countCases(db: DatabaseSync) {
+  const row = db.prepare(`SELECT COUNT(*) AS count FROM case_fts`).get() as { count: number };
+  return row.count;
+}
+
+function toHit(row: RawRow): CaseHit {
+  return {
+    batchId: row.batch_id,
+    caseId: row.case_id,
+    profile: row.profile,
+    title: row.title,
+    tags: row.tags.split(" ").filter(Boolean),
+    snippet: row.snippet ?? around(row.reply ?? "", ""),
+    score: -row.rank,
+  };
+}
+
+function around(text: string, needle: string) {
+  const idx = needle ? text.indexOf(needle) : -1;
+  if (idx < 0) return text.slice(0, 60);
+  const start = Math.max(0, idx - 16);
+  return `${start > 0 ? "…" : ""}${text.slice(start, idx)}[${needle}]${text.slice(idx + needle.length, idx + needle.length + 44)}`;
+}
+
+export function searchCases(db: DatabaseSync, query: string, limit = 10): CaseHit[] {
+  const q = query.trim();
+  if (!q) return [];
+  const size = Math.min(Math.max(Math.trunc(limit) || 1, 1), 50);
+  if (q.length >= MIN_TRIGRAM) {
+    const phrase = `"${q.replaceAll('"', '""')}"`;
+    const rows = db
+      .prepare(
+        `SELECT batch_id, case_id, profile, title, tags,
+                snippet(case_fts, 5, '[', ']', '…', 12) AS snippet,
+                bm25(case_fts) AS rank
+         FROM case_fts WHERE case_fts MATCH ? ORDER BY rank LIMIT ?`,
+      )
+      .all(phrase, size) as RawRow[];
+    return rows.map(toHit);
+  }
+  const like = `%${q.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
+  const rows = db
+    .prepare(
+      `SELECT batch_id, case_id, profile, title, tags, reply, 0 AS rank
+       FROM case_fts
+       WHERE title LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR reply LIKE ? ESCAPE '\\' OR draft LIKE ? ESCAPE '\\'
+       LIMIT ?`,
+    )
+    .all(like, like, like, like, size) as RawRow[];
+  return rows.map((row) => ({ ...toHit(row), snippet: around(row.reply ?? "", q) }));
+}

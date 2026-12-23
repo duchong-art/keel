@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import type { EvalBatch, EvalResult, Scores } from "../../../src/shared/types";
-import { getEvals, runEvals, saveVote, type TicketCard } from "../api";
+import type { CaseHit, EvalBatch, EvalResult, Scores } from "../../../src/shared/types";
+import { getEvals, runEvals, saveVote, searchCases, type TicketCard } from "../api";
 import { Marked } from "../mark";
 
 export function EvalPage() {
@@ -10,6 +10,8 @@ export function EvalPage() {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<CaseHit[] | null>(null);
 
   useEffect(() => {
     getEvals()
@@ -46,6 +48,19 @@ export function EvalPage() {
     setBatch(await saveVote({ batchId: batch.id, caseId: selected, vote: choice, note }));
   }
 
+  async function lookup() {
+    const q = query.trim();
+    if (!q) {
+      setHits(null);
+      return;
+    }
+    try {
+      setHits(await searchCases(q));
+    } catch (reason) {
+      setError((reason as Error).message);
+    }
+  }
+
   return (
     <main className="eval">
       <header className="eval-head">
@@ -57,7 +72,34 @@ export function EvalPage() {
       </header>
       {error && <p className="banner">{error}</p>}
       <div className="eval-grid">
-        <div className="case-table">
+        <div className="case-col">
+          <div className="case-search">
+            <input
+              value={query}
+              placeholder="检索历史案例：关键词 / 失效标签"
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => event.key === "Enter" && lookup()}
+            />
+            <button onClick={lookup}>检索</button>
+          </div>
+          {hits && (
+            <div className="hit-table">
+              {hits.length === 0 && <p className="hit-empty">没有命中，换个说法或标签。</p>}
+              {hits.map((hit) => (
+                <button
+                  key={`${hit.batchId}-${hit.caseId}-${hit.profile}`}
+                  className={hit.caseId === selected ? "case-row active" : "case-row"}
+                  onClick={() => setSelected(hit.caseId)}
+                >
+                  <span>{hit.caseId}</span>
+                  <strong>{hit.title}</strong>
+                  <em className="hit-snippet">{hit.snippet}</em>
+                  <em className="dim">{hit.tags.join(" · ") || hit.profile}</em>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="case-table">
           {cases.map((item) => {
             const strict = batch?.results.find((result) => result.caseId === item.id && result.profile === "strict");
             const loose = batch?.results.find((result) => result.caseId === item.id && result.profile === "loose");
@@ -70,6 +112,7 @@ export function EvalPage() {
               </button>
             );
           })}
+          </div>
         </div>
         {current && (
           <section className="compare">
