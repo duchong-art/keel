@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Profile, SettingsView, TicketDetail, TraceEvent } from "../../../src/shared/types";
-import { getSettings, getTicket, getTickets, saveSettings, streamRun, type TicketCard } from "../api";
+import type { Profile, PromptVersion, SettingsView, TicketDetail, TraceEvent } from "../../../src/shared/types";
+import { getPrompts, getSettings, getTicket, getTickets, saveSettings, streamRun, type TicketCard } from "../api";
 import { Marked } from "../mark";
 
 const profiles: { id: Profile; label: string; hint: string }[] = [
@@ -9,6 +9,8 @@ const profiles: { id: Profile; label: string; hint: string }[] = [
   { id: "live", label: "真实模型", hint: "走同一套内核，模型换成你的接口" },
 ];
 
+type RunEnv = "prod" | "pre";
+
 export function RunPage() {
   const [tickets, setTickets] = useState<TicketCard[]>([]);
   const [selected, setSelected] = useState("K-1842");
@@ -16,16 +18,26 @@ export function RunPage() {
   const [events, setEvents] = useState<TraceEvent[]>([]);
   const [reply, setReply] = useState("");
   const [profile, setProfile] = useState<Profile>("strict");
+  const [env, setEnv] = useState<RunEnv>(() => (localStorage.getItem("keel-run-env") === "pre" ? "pre" : "prod"));
+  const [prompts, setPrompts] = useState<PromptVersion[]>([]);
+  const [promptId, setPromptId] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<SettingsView | null>(null);
-  const [draftKey, setDraftKey] = useState({ baseUrl: "", model: "", apiKey: "" });
+  const [draftKey, setDraftKey] = useState({ baseUrl: "", model: "", apiKey: "", preBaseUrl: "", preModel: "", preApiKey: "" });
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     getTickets().then(setTickets).catch((reason: Error) => setError(reason.message));
     getSettings().then(setSettings).catch(() => undefined);
+    getPrompts()
+      .then((data) => {
+        setPrompts(data.prompts);
+        const saved = data.prompts.find((item) => item.id === localStorage.getItem("keel-run-prompt"))?.id;
+        setPromptId(saved ?? data.prompts[0]?.id ?? "");
+      })
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -87,6 +99,7 @@ export function RunPage() {
           }
         },
         controller.signal,
+        nextProfile === "live" ? { env, promptId: promptId || undefined } : undefined,
       );
     } catch (reason) {
       if ((reason as Error).name !== "AbortError") setError((reason as Error).message);
@@ -133,6 +146,9 @@ export function RunPage() {
                   baseUrl: settings?.baseUrl ?? "",
                   model: settings?.model ?? "",
                   apiKey: "",
+                  preBaseUrl: settings?.preBaseUrl ?? "",
+                  preModel: settings?.preModel ?? "",
+                  preApiKey: "",
                 });
                 setSettingsOpen(true);
               }}>
@@ -158,6 +174,52 @@ export function RunPage() {
               </button>
             </div>
             <p className="hint">{profiles.find((item) => item.id === profile)?.hint}</p>
+            {profile === "live" && (
+              <div className="live-opts">
+                <div className="segmented" role="tablist">
+                  <button
+                    className={env === "prod" ? "on" : ""}
+                    onClick={() => {
+                      setEnv("prod");
+                      localStorage.setItem("keel-run-env", "prod");
+                    }}
+                    disabled={streaming}
+                  >
+                    线上端点
+                  </button>
+                  <button
+                    className={env === "pre" ? "on" : ""}
+                    onClick={() => {
+                      setEnv("pre");
+                      localStorage.setItem("keel-run-env", "pre");
+                    }}
+                    disabled={streaming}
+                  >
+                    预发端点
+                  </button>
+                </div>
+                <label className="rubric-pick">
+                  <span>prompt 版本</span>
+                  <select
+                    value={promptId}
+                    onChange={(event) => {
+                      setPromptId(event.target.value);
+                      localStorage.setItem("keel-run-prompt", event.target.value);
+                    }}
+                    disabled={streaming}
+                  >
+                    {prompts.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name} v{item.version}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {env === "pre" && settings && !settings.hasPreKey && (
+                  <em className="dim">预发端点还没配 baseUrl/密钥，先在右上“接入模型”里填</em>
+                )}
+              </div>
+            )}
             {error && <p className="banner">{error}</p>}
             <dl className="metrics">
               <div><dt>校验失败</dt><dd>{shownMetrics.validationFailures}</dd></div>
@@ -174,6 +236,11 @@ export function RunPage() {
             )}
             <article className="slip final">
               <header>{streaming ? "正在写出最终回复" : "最终回复"}</header>
+              {detail.run?.prompt && (
+                <p className="dim prompt-ref">
+                  本次运行绑定：prompt「{detail.run.prompt.name} v{detail.run.prompt.version}」 · {detail.run.prompt.env === "pre" ? "预发端点" : "线上端点"} · {detail.run.model}
+                </p>
+              )}
               <p>{reply || (streaming ? "等待模型收束…" : "还没有回复")}</p>
             </article>
           </>
@@ -226,6 +293,32 @@ export function RunPage() {
                 value={draftKey.apiKey}
                 placeholder={settings?.hasKey ? "已保存，留空则保持原密钥" : "不会写入仓库"}
                 onChange={(event) => setDraftKey({ ...draftKey, apiKey: event.target.value })}
+              />
+            </label>
+            <h3 className="drawer-sub">预发端点（发版前跑同一批用例当门禁）</h3>
+            <label>
+              预发 Base URL
+              <input
+                value={draftKey.preBaseUrl}
+                placeholder="https://pre.your-gateway.com/v1"
+                onChange={(event) => setDraftKey({ ...draftKey, preBaseUrl: event.target.value })}
+              />
+            </label>
+            <label>
+              预发模型
+              <input
+                value={draftKey.preModel}
+                placeholder={settings?.model ? `留空沿用 ${settings.model}` : "预发环境的模型名"}
+                onChange={(event) => setDraftKey({ ...draftKey, preModel: event.target.value })}
+              />
+            </label>
+            <label>
+              预发 API Key
+              <input
+                type="password"
+                value={draftKey.preApiKey}
+                placeholder={settings?.hasPreKey ? "已保存，留空则保持原密钥" : "不会写入仓库"}
+                onChange={(event) => setDraftKey({ ...draftKey, preApiKey: event.target.value })}
               />
             </label>
             <div className="drawer-actions">

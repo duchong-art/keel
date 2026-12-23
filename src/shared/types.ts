@@ -114,6 +114,7 @@ export type RunSummary = {
   ticketId: string;
   profile: Profile;
   model: string;
+  prompt: PromptRef | null;
   reply: string;
   draft: string;
   metrics: RunMetrics;
@@ -202,8 +203,21 @@ export type CalibrationReport = {
   disagreements: CalibrationRow[];
 };
 
+export type PromptVersion = {
+  id: string;
+  name: string;
+  version: number;
+  text: string;
+  createdAt: string;
+};
+
+export type PromptRef = { name: string; version: number; env: "prod" | "pre" };
+
 export type SettingsView = {
   baseUrl: string;
   model: string;
   hasKey: boolean;
+  preBaseUrl: string;
+  preModel: string;
+  hasPreKey: boolean;
 };

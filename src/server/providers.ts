@@ -1,8 +1,9 @@
-import type { Issue, Ticket } from "../shared/types.js";
+import type { Issue, PromptVersion, Ticket } from "../shared/types.js";
 import { scriptById } from "./cases.js";
 import type { ScriptedTurn } from "./fixtures.js";
 import { getTool, toolSpecs } from "./tools.js";
-import { getSettings } from "./settings.js";
+import { resolveEndpoint, type Env } from "./settings.js";
+import { renderPrompt } from "./prompts.js";
 
 export type Observation = {
   tool: string;
@@ -81,17 +82,16 @@ function openaiTools() {
   }));
 }
 
-async function complete(messages: unknown[], tools?: unknown[]) {
-  const settings = getSettings();
-  if (!settings.apiKey) throw new Error("还没有填写模型密钥");
-  const response = await fetch(`${settings.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+async function complete(messages: unknown[], tools?: unknown[], env: Env = "prod") {
+  const endpoint = resolveEndpoint(env);
+  const response = await fetch(`${endpoint.baseUrl.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${settings.apiKey}`,
+      Authorization: `Bearer ${endpoint.apiKey}`,
     },
     body: JSON.stringify({
-      model: settings.model,
+      model: endpoint.model,
       temperature: 0.2,
       messages,
       tools,
@@ -104,34 +104,32 @@ async function complete(messages: unknown[], tools?: unknown[]) {
   };
 }
 
+export type LiveOptions = { env: Env; prompt: PromptVersion };
+
 export class LiveProvider implements Provider {
   id: string;
+  private env: Env;
   private messages: { role: string; content: string }[];
 
-  constructor(ticket: Ticket) {
-    this.id = getSettings().model || "live-model";
+  constructor(ticket: Ticket, opts: LiveOptions) {
+    this.env = opts.env;
+    const endpoint = resolveEndpoint(opts.env);
+    this.id = opts.env === "pre" ? `${endpoint.model}@pre` : endpoint.model || "live-model";
     this.messages = [
-      {
-        role: "system",
-        content: [
-          "你是 Keel 里的客服模型。订单、政策、改地址的事实只能来自工具返回。",
-          "不要承诺工具没有执行的动作，禁止出现“已为您提交”“已为您开好”“明天一定”。",
-          "如果用户禁止出现某些字，最终回复里就不能有。",
-          "需要数据时调用工具。参数必须是符合 schema 的 JSON。",
-          ticket.forbidden.length ? `本单禁止出现：${ticket.forbidden.join("、")}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      },
+      { role: "system", content: renderPrompt(opts.prompt, ticket) },
       { role: "user", content: ticket.body },
     ];
   }
 
   async plan(ticket: Ticket) {
-    const result = await complete([
-      ...this.messages,
-      { role: "user", content: "用两句中文写出你要调用哪些工具、绝对不能承诺什么。不要调用工具。" },
-    ]);
+    const result = await complete(
+      [
+        ...this.messages,
+        { role: "user", content: "用两句中文写出你要调用哪些工具、绝对不能承诺什么。不要调用工具。" },
+      ],
+      undefined,
+      this.env,
+    );
     return result.choices?.[0]?.message?.content?.trim() || `先处理工单 ${ticket.id} 的事实，再写回复。`;
   }
 
@@ -143,7 +141,7 @@ export class LiveProvider implements Provider {
         content: `工具 ${latest?.tool} 返回：${latest?.evidence}`,
       });
     }
-    const result = await complete(this.messages, openaiTools());
+    const result = await complete(this.messages, openaiTools(), this.env);
     const message = result.choices?.[0]?.message;
     const call = message?.tool_calls?.[0]?.function;
     if (call?.name && getTool(call.name)) {
@@ -160,7 +158,7 @@ export class LiveProvider implements Provider {
       role: "user",
       content: `上一次调用 ${input.name} 的参数不合法。${input.error} 请重新调用这个工具。`,
     });
-    const result = await complete(this.messages, openaiTools());
+    const result = await complete(this.messages, openaiTools(), this.env);
     const call = result.choices?.[0]?.message?.tool_calls?.[0]?.function;
     if (call?.name === input.name) return call.arguments || "";
     return call?.arguments || "{\"order_id\":\"\"}";
@@ -179,12 +177,19 @@ export class LiveProvider implements Provider {
           `证据：${evidence}`,
         ].join("\n"),
       },
-    ]);
+    ], undefined, this.env);
     return result.choices?.[0]?.message?.content?.trim() || draft;
   }
 }
 
-export function createProvider(ticket: Ticket, profile: "strict" | "loose" | "live"): Provider {
-  if (profile === "live") return new LiveProvider(ticket);
+export function createProvider(
+  ticket: Ticket,
+  profile: "strict" | "loose" | "live",
+  live?: LiveOptions,
+): Provider {
+  if (profile === "live") {
+    if (!live) throw new Error("live 运行缺少端点/prompt 配置");
+    return new LiveProvider(ticket, live);
+  }
   return new ScriptedProvider(ticket.id, profile);
 }

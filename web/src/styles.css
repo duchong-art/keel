@@ -1491,3 +1491,25 @@ p,
 li {
   text-wrap: pretty;
 }
+
+/* 真实模型运行选项：端点切换 + prompt 版本 */
+.live-opts {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin: 10px 0 2px;
+}
+
+.prompt-ref {
+  margin: 6px 0 2px;
+  font-size: 12px;
+}
+
+.drawer-sub {
+  margin: 18px 0 4px;
+  font-size: 13px;
+  color: var(--dim, #8b93a1);
+  border-top: 1px solid var(--line, #262b33);
+  padding-top: 14px;
+}

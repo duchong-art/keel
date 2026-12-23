@@ -1,11 +1,12 @@
-import type { Issue, RunMetrics, Ticket, TraceEvent } from "../shared/types.js";
+import type { Issue, PromptRef, RunMetrics, Ticket, TraceEvent } from "../shared/types.js";
 import { critique } from "./critic.js";
-import { createProvider, type Observation, type Provider } from "./providers.js";
+import { createProvider, type LiveOptions, type Observation, type Provider } from "./providers.js";
 import { parseAndValidate, validationFeedback } from "./repair.js";
 import { deriveIdempotencyKey, executeTool, getTool } from "./tools.js";
 
 export type RunResult = {
   model: string;
+  prompt: PromptRef | null;
   reply: string;
   draft: string;
   metrics: RunMetrics;
@@ -26,10 +27,15 @@ export async function executeRun(input: {
   profile: "strict" | "loose" | "live";
   runId: string;
   fast?: boolean;
+  live?: LiveOptions;
   emit?: Emit;
 }): Promise<RunResult> {
   const fast = Boolean(input.fast);
-  const provider = createProvider(input.ticket, input.profile);
+  const provider = createProvider(input.ticket, input.profile, input.live);
+  const promptRef: PromptRef | null =
+    input.profile === "live" && input.live
+      ? { name: input.live.prompt.name, version: input.live.prompt.version, env: input.live.env }
+      : null;
   const events: TraceEvent[] = [];
   const metrics: RunMetrics = {
     validationFailures: 0,
@@ -133,12 +139,13 @@ export async function executeRun(input: {
       payload: { text: reply, issues: metrics.finalIssues },
     });
 
-    return { model: provider.id, reply, draft, metrics, events };
+    return { model: provider.id, prompt: promptRef, reply, draft, metrics, events };
   } catch (error) {
     const message = error instanceof Error ? error.message : "运行失败";
     await push({ type: "error", level: "bad", title: "运行中断", detail: message });
     return {
       model: provider.id,
+      prompt: promptRef,
       reply: "",
       draft: "",
       metrics,

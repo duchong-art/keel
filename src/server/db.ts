@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
-import type { BatchStats, EvalResult, Profile, RubricSummary, RunMetrics, RunSummary, ScoreOverride, Scores, Ticket, TraceEvent } from "../shared/types.js";
+import type { BatchStats, EvalResult, Profile, PromptRef, RubricSummary, RunMetrics, RunSummary, ScoreOverride, Scores, Ticket, TraceEvent } from "../shared/types.js";
 import { scripts } from "./fixtures.js";
 import { countCases, ensureCaseIndex, indexCase } from "./search.js";
 
@@ -63,12 +63,23 @@ addColumn("eval_results", "override_scores", "TEXT");
 addColumn("eval_results", "override_reason", "TEXT");
 addColumn("eval_results", "override_at", "TEXT");
 addColumn("eval_batches", "stats", "TEXT");
+addColumn("runs", "prompt", "TEXT");
 
 export function saveRun(run: RunSummary, events: TraceEvent[]) {
   db.prepare(
-    `INSERT INTO runs (id, ticket_id, profile, model, reply, draft, metrics, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(run.id, run.ticketId, run.profile, run.model, run.reply, run.draft, JSON.stringify(run.metrics), run.createdAt);
+    `INSERT INTO runs (id, ticket_id, profile, model, reply, draft, metrics, created_at, prompt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    run.id,
+    run.ticketId,
+    run.profile,
+    run.model,
+    run.reply,
+    run.draft,
+    JSON.stringify(run.metrics),
+    run.createdAt,
+    run.prompt ? JSON.stringify(run.prompt) : null,
+  );
   const insert = db.prepare(`INSERT INTO events (run_id, seq, payload) VALUES (?, ?, ?)`);
   for (const event of events) insert.run(run.id, event.seq, JSON.stringify(event));
 }
@@ -76,7 +87,7 @@ export function saveRun(run: RunSummary, events: TraceEvent[]) {
 export function latestRun(ticketId: string): { run: RunSummary; events: TraceEvent[] } | null {
   const row = db
     .prepare(
-      `SELECT id, ticket_id, profile, model, reply, draft, metrics, created_at
+      `SELECT id, ticket_id, profile, model, reply, draft, metrics, created_at, prompt
        FROM runs WHERE ticket_id = ? ORDER BY created_at DESC LIMIT 1`,
     )
     .get(ticketId) as
@@ -89,6 +100,7 @@ export function latestRun(ticketId: string): { run: RunSummary; events: TraceEve
         draft: string;
         metrics: string;
         created_at: string;
+        prompt: string | null;
       }
     | undefined;
   if (!row) return null;
@@ -101,6 +113,7 @@ export function latestRun(ticketId: string): { run: RunSummary; events: TraceEve
       ticketId: row.ticket_id,
       profile: row.profile,
       model: row.model,
+      prompt: row.prompt ? (JSON.parse(row.prompt) as PromptRef) : null,
       reply: row.reply,
       draft: row.draft,
       metrics: JSON.parse(row.metrics) as RunMetrics,

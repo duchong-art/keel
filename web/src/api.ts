@@ -1,4 +1,4 @@
-import type { CalibrationReport, CaseHit, EvalBatch, GoldLabel, Profile, RescoreReport, Rubric, Scores, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
+import type { CalibrationReport, CaseHit, EvalBatch, GoldLabel, Profile, PromptVersion, RescoreReport, Rubric, Scores, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
 
 export type TicketCard = {
   id: string;
@@ -185,13 +185,32 @@ export function exportCsvUrl() {
   return "/api/evals/export";
 }
 
+export async function getPrompts() {
+  const response = await fetch("/api/prompts");
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<{ prompts: PromptVersion[] }>;
+}
+
+export async function createPrompt(draft: { name: string; text: string }) {
+  const response = await fetch("/api/prompts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(draft),
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: string; errors?: string[] } | null;
+    throw new Error(body?.errors?.join("；") || body?.error || response.statusText);
+  }
+  return response.json() as Promise<{ prompts: PromptVersion[] }>;
+}
+
 export async function getSettings() {
   const response = await fetch("/api/settings");
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<SettingsView>;
 }
 
-export async function saveSettings(input: { baseUrl: string; model: string; apiKey: string }) {
+export async function saveSettings(input: { baseUrl: string; model: string; apiKey: string; preBaseUrl: string; preModel: string; preApiKey: string }) {
   const response = await fetch("/api/settings", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -206,11 +225,12 @@ export async function streamRun(
   profile: Profile,
   onEvent: (event: string, data: unknown) => void,
   signal: AbortSignal,
+  live?: { env: "prod" | "pre"; promptId?: string },
 ) {
   const response = await fetch("/api/runs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ticketId, profile }),
+    body: JSON.stringify({ ticketId, profile, env: live?.env, promptId: live?.promptId }),
     signal,
   });
   if (!response.ok || !response.body) throw new Error(await readError(response));

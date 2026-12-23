@@ -11,9 +11,10 @@ import { executeRun } from "./runtime.js";
 import { TokenBucket, rateLimitedPool } from "./queue.js";
 import { calibrate, deleteGold, ensureGold, listGold, upsertGold, validateGold } from "./gold.js";
 import { activeRubric, ensureRubrics, listRubrics, rescoreBatch, rubricById, saveRubric } from "./rubric.js";
+import { activePrompt, ensurePrompts, listPrompts, promptById, savePrompt } from "./prompts.js";
 import { searchCases } from "./search.js";
 import { scoreRun } from "./score.js";
-import { getSettings, updateSettings } from "./settings.js";
+import { resolveEndpoint, settingsView, updateSettings, type Env } from "./settings.js";
 import { listWrites, toolSpecs } from "./tools.js";
 
 const app = new Hono();
@@ -53,14 +54,29 @@ app.get("/api/tickets/:id", (c) => {
 
 app.get("/api/tools", (c) => c.json({ tools: toolSpecs, writes: listWrites() }));
 
-app.get("/api/settings", (c) => {
-  const settings = getSettings();
-  return c.json({ baseUrl: settings.baseUrl, model: settings.model, hasKey: Boolean(settings.apiKey) });
-});
+app.get("/api/settings", (c) => c.json(settingsView()));
 
 app.post("/api/settings", async (c) => {
-  const body = await c.req.json<{ baseUrl?: string; model?: string; apiKey?: string }>();
+  const body = await c.req.json<{
+    baseUrl?: string;
+    model?: string;
+    apiKey?: string;
+    preBaseUrl?: string;
+    preModel?: string;
+    preApiKey?: string;
+  }>();
   return c.json(updateSettings(body));
+});
+
+app.get("/api/prompts", (c) => {
+  return c.json({ prompts: listPrompts(db) });
+});
+
+app.post("/api/prompts", async (c) => {
+  const body = await c.req.json<unknown>();
+  const result = savePrompt(db, body);
+  if (!result.prompt) return c.json({ error: "prompt 校验失败", errors: result.errors }, 400);
+  return c.json({ prompts: listPrompts(db) });
 });
 
 app.get("/api/evals", (c) => {
@@ -212,12 +228,23 @@ app.post("/api/votes", async (c) => {
 });
 
 app.post("/api/runs", async (c) => {
-  const body = await c.req.json<{ ticketId?: string; profile?: Profile }>();
+  const body = await c.req.json<{ ticketId?: string; profile?: Profile; env?: string; promptId?: string }>();
   const ticket = ticketOf(body.ticketId ?? "");
   if (!ticket) return c.json({ error: "工单不存在" }, 404);
   const profile: Profile = body.profile === "loose" || body.profile === "live" ? body.profile : "strict";
-  if (profile === "live" && !getSettings().apiKey) {
-    return c.json({ error: "真实模型还没有密钥。可先用严格演示或松散对照。" }, 400);
+  const env: Env = body.env === "pre" ? "pre" : "prod";
+  let live: { env: Env; prompt: ReturnType<typeof activePrompt> } | undefined;
+  if (profile === "live") {
+    const prompt = body.promptId ? promptById(db, body.promptId) : activePrompt(db);
+    if (body.promptId && !prompt) return c.json({ error: "prompt 版本不存在" }, 404);
+    if (!prompt) return c.json({ error: "没有可用的 prompt 版本" }, 500);
+    try {
+      resolveEndpoint(env);
+    } catch (error) {
+      const fallback = env === "pre" ? "预发端点还没配置。可切回线上，或先在设置里填预发 baseUrl/密钥。" : "真实模型还没有密钥。可先用严格演示或松散对照。";
+      return c.json({ error: error instanceof Error && env === "pre" ? error.message : fallback }, 400);
+    }
+    live = { env, prompt };
   }
 
   return streamSSE(c, async (stream) => {
@@ -226,6 +253,7 @@ app.post("/api/runs", async (c) => {
       ticket,
       profile,
       runId,
+      live,
       emit: async (item) => {
         if (item.channel === "token") {
           await stream.writeSSE({ event: "token", data: JSON.stringify({ text: item.text }) });
@@ -239,6 +267,7 @@ app.post("/api/runs", async (c) => {
       ticketId: ticket.id,
       profile,
       model: result.model,
+      prompt: result.prompt,
       reply: result.reply,
       draft: result.draft,
       metrics: result.metrics,
@@ -334,6 +363,7 @@ async function seed() {
         ticketId: ticket.id,
         profile: "strict",
         model: result.model,
+        prompt: null,
         reply: result.reply,
         draft: result.draft,
         metrics: result.metrics,
@@ -348,6 +378,7 @@ async function seed() {
 ensureCases(db);
 loadRegistry(db);
 ensureRubrics(db);
+ensurePrompts(db);
 ensureGold(db);
 backfillCaseIndex();
 await seed();
