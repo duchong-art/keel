@@ -192,13 +192,14 @@ export function RubricPage() {
                   </p>
                   <div className="rescore-table">
                     {report.rows.map((row, index) => (
-                      <div key={index} className={row.changed ? "rescore-row diff" : "rescore-row"}>
+                      <div key={index} className={row.changed ? "rescore-row diff" : row.overridden ? "rescore-row held" : "rescore-row"}>
                         <span>{row.caseId}</span>
                         <em className="dim">{row.profile}</em>
                         <code>{JSON.stringify(row.oldScores)}</code>
-                        <span>→</span>
+                        <span>{row.overridden ? "保留" : "→"}</span>
                         <code>{JSON.stringify(row.newScores)}</code>
-                        {row.delta !== 0 && <b className={row.delta > 0 ? "chip good" : "chip bad"}>{row.delta > 0 ? `+${row.delta}` : row.delta}</b>}
+                        {row.overridden && <b className="chip warn" title={row.overrideReason}>人工覆盖</b>}
+                        {!row.overridden && row.delta !== 0 && <b className={row.delta > 0 ? "chip good" : "chip bad"}>{row.delta > 0 ? `+${row.delta}` : row.delta}</b>}
                       </div>
                     ))}
                   </div>

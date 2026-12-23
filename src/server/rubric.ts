@@ -335,7 +335,7 @@ export function evaluate(
 export function rescoreBatch(db: DatabaseSync, batchId: string, rubric: Rubric): RescoreReport {
   const rows = db
     .prepare(
-      `SELECT case_id, profile, reply, metrics, scores, tags, required_tools
+      `SELECT case_id, profile, reply, metrics, scores, tags, required_tools, override_scores, override_reason
        FROM eval_results WHERE batch_id = ? ORDER BY id ASC`,
     )
     .all(batchId) as {
@@ -346,9 +346,27 @@ export function rescoreBatch(db: DatabaseSync, batchId: string, rubric: Rubric):
     scores: string;
     tags: string;
     required_tools: string | null;
+    override_scores: string | null;
+    override_reason: string | null;
   }[];
 
   const result: RescoreRow[] = rows.map((row) => {
+    const oldScores = JSON.parse(row.scores) as Scores;
+    const oldTags = JSON.parse(row.tags) as string[];
+    if (row.override_scores && row.override_reason) {
+      return {
+        caseId: row.case_id,
+        profile: row.profile,
+        oldScores,
+        newScores: JSON.parse(row.override_scores) as Scores,
+        oldTags,
+        newTags: oldTags,
+        delta: 0,
+        changed: false,
+        overridden: true,
+        overrideReason: row.override_reason,
+      };
+    }
     const requiredTools = row.required_tools
       ? (JSON.parse(row.required_tools) as string[])
       : scriptById(row.case_id)?.requiredTools ?? [];
@@ -357,8 +375,6 @@ export function rescoreBatch(db: DatabaseSync, batchId: string, rubric: Rubric):
       requiredTools,
       metrics: JSON.parse(row.metrics) as RunMetrics,
     });
-    const oldScores = JSON.parse(row.scores) as Scores;
-    const oldTags = JSON.parse(row.tags) as string[];
     const sum = (scores: Scores) => Object.values(scores).reduce((acc, item) => acc + item, 0);
     const delta = sum(scored.scores) - sum(oldScores);
     return {

@@ -139,6 +139,16 @@ export async function saveVote(input: { batchId: string; caseId: string; vote: "
   return response.json() as Promise<EvalBatch>;
 }
 
+export async function saveOverride(input: { caseId: string; profile: string; scores?: Record<string, number> | null; reason?: string; clear?: boolean }) {
+  const response = await fetch("/api/evals/override", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<EvalBatch>;
+}
+
 export async function getSettings() {
   const response = await fetch("/api/settings");
   if (!response.ok) throw new Error(await readError(response));

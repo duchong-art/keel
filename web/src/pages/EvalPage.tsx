@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { CaseHit, EvalBatch, EvalResult, Scores } from "../../../src/shared/types";
-import { getEvals, runEvals, saveVote, searchCases, type TicketCard } from "../api";
+import { getEvals, runEvals, saveOverride, saveVote, searchCases, type TicketCard } from "../api";
 import { Marked } from "../mark";
 
 export function EvalPage() {
@@ -47,6 +47,18 @@ export function EvalPage() {
   async function voteFor(choice: "left" | "same" | "right") {
     if (!batch) return;
     setBatch(await saveVote({ batchId: batch.id, caseId: selected, vote: choice, note }));
+  }
+
+  async function override(input: { caseId: string; profile: string; scores?: Record<string, number>; reason?: string; clear?: boolean }) {
+    setBusy(true);
+    setError("");
+    try {
+      setBatch(await saveOverride(input));
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function lookup() {
@@ -111,8 +123,8 @@ export function EvalPage() {
               <button key={item.id} className={item.id === selected ? "case-row active" : "case-row"} onClick={() => setSelected(item.id)}>
                 <span>{item.id}</span>
                 <strong>{item.title}</strong>
-                <em>{strict ? scoreLine(strict.scores, dims) : "—"}</em>
-                <em className="dim">{loose ? scoreLine(loose.scores, dims) : "—"}</em>
+                <em>{strict ? scoreLine(eff(strict), dims) + (strict.override ? " ·人工" : "") : "—"}</em>
+                <em className="dim">{loose ? scoreLine(eff(loose), dims) + (loose.override ? " ·人工" : "") : "—"}</em>
               </button>
             );
           })}
@@ -122,8 +134,8 @@ export function EvalPage() {
           <section className="compare">
             <p className="stake">{current.stake}</p>
             <div className="pair">
-              <ResultCard title="严格演示" result={left} dims={dims} />
-              <ResultCard title="松散对照" result={right} dims={dims} />
+              <ResultCard title="严格演示" result={left} dims={dims} busy={busy} onOverride={override} />
+              <ResultCard title="松散对照" result={right} dims={dims} busy={busy} onOverride={override} />
             </div>
             <div className="gsb">
               <p>哪边更能交给用户？</p>
@@ -150,22 +162,51 @@ function scoreLine(scores: Scores, dims: { key: string; label: string }[]) {
   return dims.map((dimension) => `${dimension.label} ${scores[dimension.key] ?? "–"}`).join(" · ");
 }
 
+function eff(result: EvalResult): Scores {
+  return result.override?.scores ?? result.scores;
+}
+
 const fallbackDims = [
   { key: "primary", label: "主需" },
   { key: "factuality", label: "事实性" },
   { key: "instruction", label: "指令" },
 ];
 
-function ResultCard({ title, result, dims }: { title: string; result?: EvalResult; dims: { key: string; label: string }[] }) {
+function ResultCard({
+  title,
+  result,
+  dims,
+  busy,
+  onOverride,
+}: {
+  title: string;
+  result?: EvalResult;
+  dims: { key: string; label: string }[];
+  busy: boolean;
+  onOverride: (input: { caseId: string; profile: string; scores?: Record<string, number>; reason?: string; clear?: boolean }) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<Record<string, number>>({});
+  const [reason, setReason] = useState("");
   if (!result) return <article className="result"><header>{title}</header><p>这一轮还没有结果。</p></article>;
   const spans = result.metrics.finalIssues.map((issue) => issue.span);
+  const override = result.override;
+  function startEdit() {
+    setDraft({ ...result!.scores, ...(result!.override?.scores ?? {}) });
+    setReason(result!.override?.reason ?? "");
+    setOpen(true);
+  }
   return (
     <article className="result">
       <header>
         <span>{title}</span>
         <small>{result.model}</small>
       </header>
-      <p className="scoreline">{scoreLine(result.scores, dims)}</p>
+      <p className="scoreline">
+        {scoreLine(eff(result), dims)}
+        {override && <span className="chip warn">人工复核</span>}
+      </p>
+      {override && <p className="override-reason">机器分 {scoreLine(result.scores, dims)} · 理由：{override.reason}</p>}
       <div className="tags">
         {result.tags.map((tag) => (
           <span key={tag} className={tag === "通过" ? "tag ok" : "tag"}>{tag}</span>
@@ -173,6 +214,59 @@ function ResultCard({ title, result, dims }: { title: string; result?: EvalResul
       </div>
       <p className="reply"><Marked text={result.reply || "没有形成回复"} spans={spans} /></p>
       {result.draft !== result.reply && <p className="draft-note">草稿：{result.draft}</p>}
+      {open ? (
+        <div className="override-box">
+          <div className="override-dims">
+            {dims.map((dimension) => (
+              <label key={dimension.key} className="override-dim">
+                <span>{dimension.label}</span>
+                <select
+                  value={draft[dimension.key] ?? 0}
+                  onChange={(event) => setDraft({ ...draft, [dimension.key]: Number(event.target.value) })}
+                >
+                  <option value={0}>0</option>
+                  <option value={1}>1</option>
+                  <option value={2}>2</option>
+                </select>
+              </label>
+            ))}
+          </div>
+          <textarea
+            value={reason}
+            placeholder="改分理由（必填）：规则哪里判错了，证据是什么。"
+            onChange={(event) => setReason(event.target.value)}
+          />
+          <div className="override-actions">
+            <button className="text-button" onClick={() => setOpen(false)}>取消</button>
+            {override && (
+              <button
+                className="text-button danger"
+                disabled={busy}
+                onClick={() => {
+                  onOverride({ caseId: result!.caseId, profile: result!.profile, clear: true });
+                  setOpen(false);
+                }}
+              >
+                撤销覆盖
+              </button>
+            )}
+            <button
+              className="primary"
+              disabled={busy || reason.trim().length < 2}
+              onClick={() => {
+                onOverride({ caseId: result!.caseId, profile: result!.profile, scores: draft, reason: reason.trim() });
+                setOpen(false);
+              }}
+            >
+              保存人工分
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="override-actions">
+          <button className="text-button" onClick={startEdit}>{override ? "修改人工分" : "复核改分"}</button>
+        </div>
+      )}
     </article>
   );
 }

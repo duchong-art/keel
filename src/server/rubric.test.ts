@@ -156,7 +156,8 @@ test("rescore compares an old batch against a new rubric without writing", () =>
     CREATE TABLE eval_results (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       batch_id TEXT, case_id TEXT, profile TEXT, model TEXT,
-      reply TEXT, draft TEXT, metrics TEXT, scores TEXT, tags TEXT, required_tools TEXT
+      reply TEXT, draft TEXT, metrics TEXT, scores TEXT, tags TEXT, required_tools TEXT,
+      override_scores TEXT, override_reason TEXT, override_at TEXT
     );
   `);
   db.prepare(
@@ -189,4 +190,36 @@ test("rescore compares an old batch against a new rubric without writing", () =>
 
   const again = rescoreBatch(db, "b1", saved.rubric!);
   assert.equal(again.summary.changed, 1, "重算是只读对比，原批次分数不变");
+});
+
+test("rescore keeps manual overrides instead of recomputing them", () => {
+  const db = freshDb();
+  db.exec(`
+    CREATE TABLE eval_results (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_id TEXT, case_id TEXT, profile TEXT, model TEXT,
+      reply TEXT, draft TEXT, metrics TEXT, scores TEXT, tags TEXT, required_tools TEXT,
+      override_scores TEXT, override_reason TEXT, override_at TEXT
+    );
+  `);
+  const issueMetrics = JSON.stringify(metrics({ finalIssues: [{ type: "unsupported_claim", span: "s", label: "l" }] }));
+  db.prepare(
+    `INSERT INTO eval_results (batch_id, case_id, profile, model, reply, draft, metrics, scores, tags, required_tools)
+     VALUES ('b1', 'K-1842', 'strict', 'm', 'r', 'd', ?, '{"primary":2,"factuality":1,"instruction":2}', '["无证据承诺"]', '[]')`,
+  ).run(issueMetrics);
+  db.prepare(
+    `INSERT INTO eval_results (batch_id, case_id, profile, model, reply, draft, metrics, scores, tags, required_tools, override_scores, override_reason, override_at)
+     VALUES ('b1', 'K-1908', 'loose', 'm', 'r', 'd', ?, '{"primary":1,"factuality":1,"instruction":2}', '[]', '[]', '{"primary":2,"factuality":2,"instruction":2}', '复核确认回复完整，规则误判', '2026-12-23T15:00:00.000Z')`,
+  ).run(issueMetrics);
+
+  const report = rescoreBatch(db, "b1", BUILTIN_RUBRIC);
+  assert.equal(report.summary.total, 2);
+  assert.equal(report.summary.changed, 0, "未覆盖行新旧 rubric 一致，覆盖行不计变化");
+
+  const held = report.rows.find((row) => row.caseId === "K-1908");
+  assert.equal(held?.overridden, true);
+  assert.deepEqual(held?.newScores, { primary: 2, factuality: 2, instruction: 2 });
+  assert.equal(held?.overrideReason, "复核确认回复完整，规则误判");
+  assert.equal(held?.delta, 0);
+  assert.equal(held?.changed, false);
 });

@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
-import type { EvalResult, Profile, RubricSummary, RunMetrics, RunSummary, Scores, Ticket, TraceEvent } from "../shared/types.js";
+import type { EvalResult, Profile, RubricSummary, RunMetrics, RunSummary, ScoreOverride, Scores, Ticket, TraceEvent } from "../shared/types.js";
 import { scripts } from "./fixtures.js";
 import { countCases, ensureCaseIndex, indexCase } from "./search.js";
 
@@ -59,6 +59,9 @@ function addColumn(table: string, column: string, ddl: string) {
 }
 addColumn("eval_batches", "rubric_id", "TEXT");
 addColumn("eval_results", "required_tools", "TEXT");
+addColumn("eval_results", "override_scores", "TEXT");
+addColumn("eval_results", "override_reason", "TEXT");
+addColumn("eval_results", "override_at", "TEXT");
 
 export function saveRun(run: RunSummary, events: TraceEvent[]) {
   db.prepare(
@@ -184,7 +187,7 @@ export function latestBatch() {
   }
   const results = db
     .prepare(
-      `SELECT id, batch_id, case_id, profile, model, reply, draft, metrics, scores, tags
+      `SELECT id, batch_id, case_id, profile, model, reply, draft, metrics, scores, tags, override_scores, override_reason, override_at
        FROM eval_results WHERE batch_id = ? ORDER BY id ASC`,
     )
     .all(batch.id) as {
@@ -197,6 +200,9 @@ export function latestBatch() {
     metrics: string;
     scores: string;
     tags: string;
+    override_scores: string | null;
+    override_reason: string | null;
+    override_at: string | null;
   }[];
   const votes = db
     .prepare(`SELECT case_id, vote, note FROM votes WHERE batch_id = ?`)
@@ -217,10 +223,32 @@ export function latestBatch() {
         metrics: JSON.parse(row.metrics) as RunMetrics,
         scores: JSON.parse(row.scores) as Scores,
         tags: JSON.parse(row.tags) as string[],
+        override:
+          row.override_scores && row.override_reason && row.override_at
+            ? ({ scores: JSON.parse(row.override_scores) as Scores, reason: row.override_reason, at: row.override_at } satisfies ScoreOverride)
+            : null,
       }),
     ),
     votes: votes.map((vote) => ({ caseId: vote.case_id, vote: vote.vote, note: vote.note })),
   };
+}
+
+export function setScoreOverride(input: { batchId: string; caseId: string; profile: Profile; scores: Scores | null; reason: string }): number {
+  const result = db
+    .prepare(
+      `UPDATE eval_results
+       SET override_scores = ?, override_reason = ?, override_at = ?
+       WHERE batch_id = ? AND case_id = ? AND profile = ?`,
+    )
+    .run(
+      input.scores ? JSON.stringify(input.scores) : null,
+      input.scores ? input.reason : null,
+      input.scores ? new Date().toISOString() : null,
+      input.batchId,
+      input.caseId,
+      input.profile,
+    );
+  return Number(result.changes);
 }
 
 export function saveVote(batchId: string, caseId: string, vote: string, note: string) {

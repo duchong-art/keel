@@ -78,6 +78,8 @@ export type Rubric = {
 
 export type RubricSummary = { id: string; name: string; version: number; dimensions: { key: string; label: string }[] };
 
+export type ScoreOverride = { scores: Scores; reason: string; at: string };
+
 export type RescoreRow = {
   caseId: string;
   profile: Profile;
@@ -87,6 +89,8 @@ export type RescoreRow = {
   newTags: string[];
   delta: number;
   changed: boolean;
+  overridden?: boolean;
+  overrideReason?: string;
 };
 
 export type RescoreReport = {
@@ -141,6 +145,7 @@ export type EvalResult = {
   metrics: RunMetrics;
   scores: Scores;
   tags: string[];
+  override: ScoreOverride | null;
 };
 
 export type CaseHit = {

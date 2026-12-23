@@ -5,7 +5,7 @@ import { streamSSE } from "hono/streaming";
 import { randomUUID } from "node:crypto";
 import type { Profile, RunSummary, Ticket } from "../shared/types.js";
 import { activeCases, ensureCases, importCases, listCases, loadRegistry, removeCase, scriptById, setCaseEnabled } from "./cases.js";
-import { backfillCaseIndex, createBatch, db, hasRuns, latestBatch, latestRun, saveEvalResult, saveRun, saveVote } from "./db.js";
+import { backfillCaseIndex, createBatch, db, hasRuns, latestBatch, latestRun, saveEvalResult, saveRun, saveVote, setScoreOverride } from "./db.js";
 import { scripts } from "./fixtures.js";
 import { executeRun } from "./runtime.js";
 import { activeRubric, ensureRubrics, listRubrics, rescoreBatch, rubricById, saveRubric } from "./rubric.js";
@@ -124,6 +124,33 @@ app.get("/api/cases/search", (c) => {
   const raw = Number(c.req.query("limit"));
   const hits = searchCases(db, q, Number.isFinite(raw) ? raw : 10);
   return c.json({ query: q, hits });
+});
+
+app.post("/api/evals/override", async (c) => {
+  const body = await c.req.json<{ caseId?: string; profile?: Profile; scores?: Record<string, unknown> | null; reason?: string; clear?: boolean }>();
+  const batch = latestBatch();
+  if (!batch) return c.json({ error: "还没有批次，先跑一轮评测" }, 400);
+  if (!body.caseId || !body.profile) return c.json({ error: "缺少定位字段" }, 400);
+  if (body.clear) {
+    const changes = setScoreOverride({ batchId: batch.id, caseId: body.caseId, profile: body.profile, scores: null, reason: "" });
+    if (!changes) return c.json({ error: "该结果没有人工覆盖" }, 404);
+    return c.json(latestBatch());
+  }
+  const target = batch.results.find((item) => item.caseId === body.caseId && item.profile === body.profile);
+  if (!target) return c.json({ error: "评测结果不存在" }, 404);
+  const reason = body.reason?.trim() ?? "";
+  if (reason.length < 2 || reason.length > 200) return c.json({ error: "改分理由必须 2-200 字，机器分 + 人工分 + 理由才是完整审计链" }, 400);
+  const keys = Object.keys(target.scores);
+  const scores: Record<string, number> = {};
+  for (const key of keys) {
+    const value = (body.scores ?? {})[key];
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 2) {
+      return c.json({ error: `分数 ${key} 必须是 0/1/2 的整数` }, 400);
+    }
+    scores[key] = value;
+  }
+  setScoreOverride({ batchId: batch.id, caseId: body.caseId, profile: body.profile, scores, reason });
+  return c.json(latestBatch());
 });
 
 app.post("/api/votes", async (c) => {
