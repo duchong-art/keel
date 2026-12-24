@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import type { AttributionItem, AttributionReport } from "../../../src/shared/types";
-import { exportCsvUrl, getAttribution } from "../api";
+import type { AttributionItem, AttributionReport, Rubric } from "../../../src/shared/types";
+import { exportCsvUrl, getAttribution, getRubrics } from "../api";
 import { localStamp } from "../labels";
 import { useSuiteLedger } from "../suite";
 
@@ -8,39 +8,51 @@ import { useSuiteLedger } from "../suite";
 export function AttribPage() {
   const { key, spec } = useSuiteLedger();
   const [report, setReport] = useState<AttributionReport | null>(null);
+  const [rubrics, setRubrics] = useState<Rubric[]>([]);
+  const [scoring, setScoring] = useState("");
   const [pick, setPick] = useState("");
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const own = key === "keel";
+  const scoringKey = `keel-attrib-rubric-${key}`;
 
-  useEffect(() => {
-    setReport(null);
-    setPick("");
-    setFilter("");
-    setError("");
-    setBusy(true);
-    getAttribution(key)
-      .then(setReport)
-      .catch((reason: Error) => setError(reason.message))
-      .finally(() => setBusy(false));
-  }, [key]);
-
-  const items = report?.items ?? [];
-  const max = Math.max(1, ...items.map((item) => item.count));
-  const active = items.find((item) => item.key === pick) ?? items[0] ?? null;
-
-  async function reload() {
+  async function load(rubricId: string) {
     setBusy(true);
     setError("");
     try {
-      setReport(await getAttribution(key));
+      setReport(await getAttribution(key, rubricId || undefined));
     } catch (reason) {
+      setReport(null);
       setError((reason as Error).message);
     } finally {
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    const saved = localStorage.getItem(scoringKey) ?? "";
+    setScoring(saved);
+    setReport(null);
+    setPick("");
+    setFilter("");
+    getRubrics(key)
+      .then((data) => setRubrics(data.rubrics))
+      .catch(() => setRubrics([]));
+    void load(saved);
+  }, [key, scoringKey]);
+
+  function chooseScoring(id: string) {
+    setScoring(id);
+    localStorage.setItem(scoringKey, id);
+    void load(id);
+  }
+
+  const items = report?.items ?? [];
+  const max = Math.max(1, ...items.map((item) => item.count));
+  const active = items.find((item) => item.key === pick) ?? items[0] ?? null;
+  // 选回批次自己那版时数字与记账完全一致，不必再解释一遍"换口径"
+  const rescoring = report?.scoreSource === "recomputed" && report.rubric?.version !== report.batchRubric?.version;
 
   const drill = useMemo(() => {
     const rows = active?.rows ?? [];
@@ -56,7 +68,11 @@ export function AttribPage() {
           <p className="eyebrow">
             {report
               ? `${report.batchId} · ${localStamp(report.createdAt)} · ${report.total} 条记账${
-                  report.rubric ? ` · rubric ${report.rubric.name} v${report.rubric.version}` : ""
+                  report.rubric
+                    ? report.scoreSource === "recomputed"
+                      ? ` · 按 ${report.rubric.name} v${report.rubric.version} 重算`
+                      : ` · rubric ${report.rubric.name} v${report.rubric.version}`
+                    : ""
                 }`
               : "还没有批次"}
             {report && ` · 生效均分 ${report.average.toFixed(2)}/2`}
@@ -66,6 +82,20 @@ export function AttribPage() {
           <h1>Badcase 归因看板</h1>
         </div>
         <div className="head-actions">
+          {rubrics.length > 0 && (
+            <label className="rubric-pick">
+              <span>打分口径</span>
+              <select value={scoring} onChange={(event) => chooseScoring(event.target.value)} disabled={busy}>
+                <option value="">记账原分（不重算）</option>
+                {rubrics.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} v{item.version}
+                    {report?.batchRubric?.version === item.version ? " · 原口径" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {items.length > 0 && (
             <label className="rubric-pick">
               <span>聚焦类别</span>
@@ -84,8 +114,8 @@ export function AttribPage() {
             </a>
           )}
           {report && (
-            <button className="text-button" onClick={reload} disabled={busy}>
-              {busy ? "重算中" : "重算归因"}
+            <button className="text-button" onClick={() => load(scoring)} disabled={busy}>
+              {busy ? "归因中" : "重新归因"}
             </button>
           )}
         </div>
@@ -94,6 +124,13 @@ export function AttribPage() {
       {!own && !error && (
         <p className="hint">
           这批指标由 {spec?.label ?? key} 推过来：归因只读已落库的 metrics / issues / reply，不改打分口径，调用方那边重跑一次就能对齐。
+        </p>
+      )}
+      {rescoring && (
+        <p className="hint">
+          分数口径换成了 {report.rubric?.name} v{report.rubric?.version}（批次记账原口径{" "}
+          {report.batchRubric ? `v${report.batchRubric.version}` : "未记录"}）：命中条数不动——归因只看轨迹指标；
+          动的是命中均分、相对全批的落差和下钻排序。人工覆盖过的条目保留原判定，不参与重算。
         </p>
       )}
       {busy && <p className="hint">归因中……</p>}

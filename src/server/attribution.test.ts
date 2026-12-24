@@ -1,9 +1,28 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import type { Scores } from "../shared/types.js";
+import type { Rubric, Scores } from "../shared/types.js";
 import { attribution, attributionRules, attributeRow } from "./attribution.js";
+import { BUILTIN_RUBRIC } from "./rubric.js";
 import { KEEL_SUITE, TILLER_SUITE } from "./suites.js";
+
+/** 一个更狠的口径：工具失败直接压主需 0 档，单维度打分。 */
+const HARSHER_RUBRIC: Rubric = {
+  ...BUILTIN_RUBRIC,
+  id: "rb_harsher",
+  name: "工具零容忍",
+  version: 4,
+  dimensions: [
+    {
+      key: "primary",
+      label: "主需",
+      levels: [
+        { score: 2, when: { type: "metric", metric: "toolFailures", op: "eq", value: 0 }, note: "零工具失败" },
+        { score: 0, when: { type: "always" }, note: "有工具失败即 0 档" },
+      ],
+    },
+  ],
+};
 
 type Fixture = {
   caseId: string;
@@ -120,6 +139,41 @@ test("人工覆盖分参与归因分数影响，并在明细里标注", () => {
   assert.equal(item?.avgScore, 1, "均分取生效分：机器 0 与人工 2 的平均");
   assert.equal(item?.rows.find((row) => row.caseId === "K-2")?.overridden, true);
   assert.equal(item?.rows.find((row) => row.caseId === "K-1")?.score, 0, "明细按生效分升序，最差在前");
+});
+
+test("换 rubric 版本重算：命中分布不动，均分与下钻排序跟着变", () => {
+  const db = freshDb();
+  insert(db, "b_keel", { caseId: "K-1", profile: "strict", metrics: { toolFailures: 1 }, scores: { primary: 1, factuality: 1, instruction: 1 } });
+  insert(db, "b_keel", { caseId: "K-2", profile: "loose", metrics: { toolFailures: 1 }, scores: { primary: 2, factuality: 2, instruction: 2 } });
+
+  const stored = attribution(db, "b_keel", "keel");
+  assert.equal(stored?.scoreSource, "batch", "不带版本时读批次记账分");
+  assert.equal(stored?.average, 1.5);
+  assert.equal(itemOf(stored, "tool_failures")?.rows[0]?.caseId, "K-1");
+
+  const recomputed = attribution(db, "b_keel", "keel", HARSHER_RUBRIC);
+  assert.equal(recomputed?.scoreSource, "recomputed");
+  assert.deepEqual(recomputed?.rubric, { name: "工具零容忍", version: 4 });
+  assert.deepEqual(recomputed?.batchRubric, { name: "默认三维", version: 1 }, "看板要说清批次原本按哪版记账");
+  assert.equal(recomputed?.average, 0, "新版把有工具失败的全压到 0 档");
+  assert.deepEqual(
+    recomputed?.items.map((item) => [item.key, item.count]),
+    stored?.items.map((item) => [item.key, item.count]),
+    "归因只看轨迹指标，换打分口径不该动命中条数",
+  );
+  assert.equal(itemOf(recomputed, "tool_failures")?.lift, 0, "同分时落差为 0");
+});
+
+test("重算口径下人工覆盖仍然优先", () => {
+  const db = freshDb();
+  insert(db, "b_keel", { caseId: "K-1", profile: "strict", metrics: { validationFailures: 1 }, scores: { primary: 0, factuality: 0, instruction: 0 } });
+  insert(db, "b_keel", { caseId: "K-2", profile: "strict", metrics: { validationFailures: 1 }, scores: { primary: 0 }, override: { primary: 0 } });
+  const report = attribution(db, "b_keel", "keel", HARSHER_RUBRIC);
+  // 新版口径下两条都是主需 2 档，但 K-2 有人工压到 0 的覆盖分，重算不能把它冲掉
+  assert.equal(report?.average, 1);
+  const item = itemOf(report, "validation_failures");
+  assert.equal(item?.rows[0]?.caseId, "K-2", "人工覆盖的 0 分排在最差位");
+  assert.equal(item?.rows[0]?.overridden, true);
 });
 
 test("零命中的类别不进分布，全批干净时 items 为空", () => {

@@ -269,7 +269,11 @@ export type AttributionReport = {
   batchId: string;
   suite: SuiteKey;
   createdAt: string;
+  /** 这批分数实际按哪个版本算的：批次记账口径，或看板里选中的历史版本。 */
   rubric: { name: string; version: number } | null;
+  /** 批次当初记账用的版本，用来区分"重算"与"原口径"。 */
+  batchRubric: { name: string; version: number } | null;
+  scoreSource: "batch" | "recomputed";
   total: number;
   profiles: ProfileId[];
   average: number;

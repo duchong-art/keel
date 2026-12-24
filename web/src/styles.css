@@ -1437,7 +1437,14 @@ main {
 .head-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 10px;
+}
+
+/* 控件多起来时宁可整块换行，也别把「打分口径」这种短标签压成竖排单字 */
+.head-actions > * {
+  white-space: nowrap;
 }
 
 .ghost-button {

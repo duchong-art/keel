@@ -196,8 +196,10 @@ export async function runCalibration(suite = "keel") {
   return response.json() as Promise<CalibrationReport>;
 }
 
-export async function getAttribution(suite = "keel") {
-  const response = await fetch(`/api/attribution?suite=${encodeURIComponent(suite)}`);
+export async function getAttribution(suite = "keel", rubricId?: string) {
+  const params = new URLSearchParams({ suite });
+  if (rubricId) params.set("rubricId", rubricId);
+  const response = await fetch(`/api/attribution?${params.toString()}`);
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<AttributionReport>;
 }

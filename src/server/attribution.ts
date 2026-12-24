@@ -6,16 +6,19 @@ import type {
   AttributionTone,
   Issue,
   ProfileId,
+  Rubric,
   RubricMetrics,
   Scores,
   SuiteKey,
   SuiteSpec,
 } from "../shared/types.js";
+import { evaluate } from "./rubric.js";
 import { DEFAULT_SUITE, suiteOr } from "./suites.js";
 
 /**
  * 归因不读批次里记的失效标签快照，而是从已落库的 metrics / reply / draft / scores 现算。
  * 这样改一次归因词表，历史批次立刻跟着变——快照只能证明"当时怎么判的"，归因要回答"现在这批该怎么修"。
+ * 类别命中只看轨迹指标，所以换 rubric 版本重算时分布不动，动的是均分落差与下钻排序。
  */
 type TraceRow = {
   caseId: string;
@@ -27,6 +30,7 @@ type TraceRow = {
   metrics: RubricMetrics;
   issues: Issue[];
   missingTools: string[];
+  /** 本次归因实际采用的机器分：批次记账分，或按选中版本重算的分。 */
   scores: Scores;
   overridden: boolean;
   /** 当前生效分的均值（人工覆盖优先），0-2。 */
@@ -226,7 +230,12 @@ function snippet(text: string) {
   return flat.length > 90 ? `${flat.slice(0, 90)}…` : flat;
 }
 
-export function attribution(db: DatabaseSync, batchId: string, suite?: SuiteKey): AttributionReport | null {
+export function attribution(
+  db: DatabaseSync,
+  batchId: string,
+  suite?: SuiteKey,
+  scoring: Rubric | null = null,
+): AttributionReport | null {
   const batch = db.prepare(`SELECT id, suite, rubric_id, created_at FROM eval_batches WHERE id = ?`).get(batchId) as
     | { id: string; suite: string | null; rubric_id: string | null; created_at: string }
     | undefined;
@@ -234,12 +243,12 @@ export function attribution(db: DatabaseSync, batchId: string, suite?: SuiteKey)
   const spec = suiteOr(batch.suite ?? suite ?? DEFAULT_SUITE, DEFAULT_SUITE);
   const rules = attributionRules(spec);
 
-  let rubric: { name: string; version: number } | null = null;
+  let batchRubric: { name: string; version: number } | null = null;
   if (batch.rubric_id) {
     const row = db.prepare(`SELECT name, version FROM rubrics WHERE id = ?`).get(batch.rubric_id) as
       | { name: string; version: number }
       | undefined;
-    if (row) rubric = { name: row.name, version: row.version };
+    if (row) batchRubric = { name: row.name, version: row.version };
   }
 
   const results = db
@@ -266,7 +275,10 @@ export function attribution(db: DatabaseSync, batchId: string, suite?: SuiteKey)
     // 外部场景的 issues 随指标提交时已并进 finalIssues（见 evalcore.toStoredMetrics）。
     const issues = Array.isArray(metrics.finalIssues) ? (metrics.finalIssues as Issue[]) : [];
     const required = spec.hasRequiredTools && item.required_tools ? (JSON.parse(item.required_tools) as string[]) : [];
-    const scores = JSON.parse(item.scores) as Scores;
+    // 选中版本重算走的是与 /api/rubrics/rescore 同一条求值路径，人工覆盖仍然优先。
+    const scores = scoring
+      ? evaluate(scoring, { reply: item.reply, requiredTools: required, metrics, issues }).scores
+      : (JSON.parse(item.scores) as Scores);
     const override = item.override_scores ? (JSON.parse(item.override_scores) as Scores) : null;
     const base = effectiveScore(scores, override);
     const row: TraceRow = {
@@ -344,7 +356,9 @@ export function attribution(db: DatabaseSync, batchId: string, suite?: SuiteKey)
     batchId,
     suite: spec.key,
     createdAt: batch.created_at,
-    rubric,
+    rubric: scoring ? { name: scoring.name, version: scoring.version } : batchRubric,
+    batchRubric,
+    scoreSource: scoring ? "recomputed" : "batch",
     total: rows.length,
     profiles: profileOrder.length ? profileOrder : spec.profiles,
     average,
