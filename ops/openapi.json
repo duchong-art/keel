@@ -1,7 +1,7 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "CloudDoctor Ops API",
+    "title": "Beacon Ops API",
     "version": "2026-12-01",
     "description": "虚构的云运维后端，用于演示 Keel 的 Skill 层如何把 OpenAPI 契约封装成大模型可理解的 Tools。字段名、错误码、限流语义都按真实云 API 的习惯写。"
   },

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keel 演示用的云运维后端 mock（CloudDoctor Ops API）.
+"""Keel 演示用的云运维后端 mock（Beacon Ops API）.
 
 契约 openapi.json 原样挂在 GET /openapi.json；data.json 载入后只改内存副本，永不落盘。
 仅标准库：`python3 ops/app.py [--port 8799]`，绑定 127.0.0.1。
@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-SERVICE = "clouddoctor-ops-mock"
+SERVICE = "beacon-ops-mock"
 BASE = Path(__file__).resolve().parent
 FULL_TOKEN = "keel-sso-token"
 RO_TOKEN = "keel-readonly-token"
