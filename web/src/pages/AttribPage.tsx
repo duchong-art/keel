@@ -1,0 +1,235 @@
+import { useEffect, useMemo, useState } from "react";
+import type { AttributionItem, AttributionReport } from "../../../src/shared/types";
+import { exportCsvUrl, getAttribution } from "../api";
+import { localStamp } from "../labels";
+import { useSuiteLedger } from "../suite";
+
+/** 一屏要能读出：哪层最烂、哪类最多、这类拖了多少分、点进去是谁。 */
+export function AttribPage() {
+  const { key, spec } = useSuiteLedger();
+  const [report, setReport] = useState<AttributionReport | null>(null);
+  const [pick, setPick] = useState("");
+  const [filter, setFilter] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const own = key === "keel";
+
+  useEffect(() => {
+    setReport(null);
+    setPick("");
+    setFilter("");
+    setError("");
+    setBusy(true);
+    getAttribution(key)
+      .then(setReport)
+      .catch((reason: Error) => setError(reason.message))
+      .finally(() => setBusy(false));
+  }, [key]);
+
+  const items = report?.items ?? [];
+  const max = Math.max(1, ...items.map((item) => item.count));
+  const active = items.find((item) => item.key === pick) ?? items[0] ?? null;
+
+  async function reload() {
+    setBusy(true);
+    setError("");
+    try {
+      setReport(await getAttribution(key));
+    } catch (reason) {
+      setError((reason as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const drill = useMemo(() => {
+    const rows = active?.rows ?? [];
+    const q = filter.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((row) => `${row.title}${row.caseId}${row.snippet}`.toLowerCase().includes(q));
+  }, [active, filter]);
+
+  return (
+    <main className="eval">
+      <header className="eval-head">
+        <div>
+          <p className="eyebrow">
+            {report
+              ? `${report.batchId} · ${localStamp(report.createdAt)} · ${report.total} 条记账${
+                  report.rubric ? ` · rubric ${report.rubric.name} v${report.rubric.version}` : ""
+                }`
+              : "还没有批次"}
+            {report && ` · 生效均分 ${report.average.toFixed(2)}/2`}
+            {" · 当前场景 "}
+            {spec?.label ?? key}
+          </p>
+          <h1>Badcase 归因看板</h1>
+        </div>
+        <div className="head-actions">
+          {items.length > 0 && (
+            <label className="rubric-pick">
+              <span>聚焦类别</span>
+              <select value={active?.key ?? ""} onChange={(event) => setPick(event.target.value)}>
+                {items.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    {item.layer} · {item.label}（{item.count}）
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {report && (
+            <a className="ghost-button" href={exportCsvUrl(key)}>
+              导出 CSV
+            </a>
+          )}
+          {report && (
+            <button className="text-button" onClick={reload} disabled={busy}>
+              {busy ? "重算中" : "重算归因"}
+            </button>
+          )}
+        </div>
+      </header>
+      {error && <p className="banner">{error}</p>}
+      {!own && !error && (
+        <p className="hint">
+          这批指标由 {spec?.label ?? key} 推过来：归因只读已落库的 metrics / issues / reply，不改打分口径，调用方那边重跑一次就能对齐。
+        </p>
+      )}
+      {busy && <p className="hint">归因中……</p>}
+      {report && (
+        <div className="eval-grid">
+          <div className="case-col">
+            <div className="attrib-layers">
+              {report.layers.map((layer) => (
+                <div key={layer.layer} className="attrib-layer">
+                  <b>{layer.layer}</b>
+                  <span>{layer.fail} 条失效</span>
+                  <em className="dim">{layer.guard} 条护栏生效</em>
+                </div>
+              ))}
+              <div className="attrib-layer clean">
+                <b>零归因</b>
+                <span>{report.clean} 条</span>
+                <em className="dim">占比 {report.total ? Math.round((report.clean / report.total) * 100) : 0}%</em>
+              </div>
+            </div>
+            <div className="attrib-bars">
+              {items.length === 0 && (
+                <p className="hit-empty">这批没有任何归因命中——先确认词表是否覆盖了这个场景的指标，别把"没规则"读成"没问题"。</p>
+              )}
+              {items.map((item) => (
+                <button
+                  key={item.key}
+                  className={item.key === active?.key ? `attrib-item ${item.tone} on` : `attrib-item ${item.tone}`}
+                  onClick={() => setPick(item.key)}
+                >
+                  <span className="attrib-name">
+                    {item.label}
+                    <em className="dim">{item.layer}</em>
+                  </span>
+                  <span className="attrib-bar">
+                    <i style={{ width: `${Math.max(4, (item.count / max) * 100)}%` }} />
+                  </span>
+                  <span className="attrib-num">
+                    {item.count}
+                    <em className="dim">{Math.round(item.share * 100)}%</em>
+                  </span>
+                </button>
+              ))}
+            </div>
+            <p className="hint">
+              条形长度是命中条数占本批的比例。护栏类（绿色）不是失败：它说明机制挡住了问题，只用来判断这套护栏值不值得留成本。
+            </p>
+          </div>
+          {active ? (
+            <AttribDetail item={active} average={report.average} drill={drill} filter={filter} onFilter={setFilter} total={report.total} profiles={report.profiles} />
+          ) : (
+            <section className="compare">
+              <p className="hit-empty">{own ? "先跑一轮评测（运行页或评测页），这里就有分布。" : "等调用方提交一批指标，这里就有分布。"}</p>
+            </section>
+          )}
+        </div>
+      )}
+    </main>
+  );
+}
+
+function AttribDetail({
+  item,
+  average,
+  drill,
+  filter,
+  onFilter,
+  total,
+  profiles,
+}: {
+  item: AttributionItem;
+  average: number;
+  drill: AttributionReport["items"][number]["rows"];
+  filter: string;
+  onFilter: (value: string) => void;
+  total: number;
+  profiles: string[];
+}) {
+  const lift = item.lift;
+  return (
+    <section className="compare">
+      <div className="kappa-head">
+        <div className="kappa-number">
+          <b>{item.count}</b>
+          <span>{item.label} · {item.layer}</span>
+        </div>
+        <span className={item.tone === "fail" ? "chip bad" : "chip good"}>{item.tone === "fail" ? "真失效" : "护栏生效"}</span>
+        {lift !== null && (
+          <span className={lift < -0.15 ? "chip bad" : lift > 0.15 ? "chip good" : "chip warn"}>
+            命中均分 {item.avgScore?.toFixed(2)} · 相对全批 {lift > 0 ? "+" : ""}
+            {lift.toFixed(2)}
+          </span>
+        )}
+        <p className="stake">
+          占本批 {Math.round(item.share * 100)}%（{item.count}/{total}）
+          {item.threshold !== undefined ? ` · 阈值 >${item.threshold}` : ""} · 全批均分 {average.toFixed(2)}/2
+        </p>
+      </div>
+      <div className="tags">
+        {profiles.map((profile) => (
+          <span key={profile} className="tag">
+            {profile} {item.byProfile[profile] ?? 0}
+          </span>
+        ))}
+      </div>
+      <div className="dimension">
+        <h3>该派谁修</h3>
+        <p className="stake">{item.action}</p>
+      </div>
+      <div className="dimension">
+        <h3>
+          下钻明细
+          <code>按生效分升序，最多 12 条</code>
+        </h3>
+        <div className="case-search">
+          <input value={filter} placeholder="在本类内检索：工单名 / 回复片段" onChange={(event) => onFilter(event.target.value)} />
+        </div>
+        {drill.length === 0 && <p className="hit-empty">没有命中这条检索，换个说法。</p>}
+        {drill.map((row) => (
+          <div key={`${row.caseId}-${row.profile}`} className="attrib-row">
+            <div className="attrib-row-head">
+              <b>{row.title}</b>
+              <em className="dim">{row.profile}</em>
+              <code>
+                {row.score.toFixed(1)}
+                {row.overridden ? " 人工" : ""}
+              </code>
+              <span>{row.reasons.join(" · ")}</span>
+            </div>
+            <p className="dim">{row.snippet}</p>
+          </div>
+        ))}
+      </div>
+      <p className="hint">
+        归因不落库：每次从这批已存的 metrics 现算，所以改完词表或补了规则，历史批次立刻按新口径重排。要固化结论就导 CSV 或标金标。
+      </p>
+    </section>
+  );
+}

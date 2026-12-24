@@ -25,6 +25,7 @@ import {
   type IngestReq,
 } from "./evalcore.js";
 import { suiteByKey } from "./suites.js";
+import { attribution } from "./attribution.js";
 import { searchCases } from "./search.js";
 import { scoreRun } from "./score.js";
 import { resolveEndpoint, settingsView, updateSettings, type Env } from "./settings.js";
@@ -257,6 +258,17 @@ app.get("/api/eval-core/batch", (c) => {
   const batch = suiteBatch(suite, c.req.query("batchId") || undefined);
   if (!batch) return c.json({ error: "该场景还没有批次" }, 404);
   return c.json({ batch });
+});
+
+/** 归因看板：按批次的已落库轨迹指标现算失效层次分布，改词表后历史批次立即反映。 */
+app.get("/api/attribution", (c) => {
+  const suite = suiteOf(c.req.query("suite"));
+  if (!suite) return c.json(suiteError(c.req.query("suite")), 400);
+  const batch = suiteBatch(suite.key, c.req.query("batchId") || undefined);
+  if (!batch) return c.json({ error: "该场景还没有批次，先跑一轮评测或让调用方提交指标" }, 404);
+  const report = attribution(db, batch.id, suite.key);
+  if (!report) return c.json({ error: "批次不存在" }, 404);
+  return c.json(report);
 });
 
 app.get("/api/eval-core/gold", (c) => {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
 import { getSuites } from "./api";
+import { AttribPage } from "./pages/AttribPage";
 import { CasesPage } from "./pages/CasesPage";
 import { EvalPage } from "./pages/EvalPage";
 import { GoldPage } from "./pages/GoldPage";
@@ -10,7 +11,7 @@ import { RunPage } from "./pages/RunPage";
 import { ToolsPage } from "./pages/ToolsPage";
 import { pickSuite, setSuites, useSuiteLedger } from "./suite";
 
-/** 评测内核是多场景的：切到外部场景后，评测 / Rubric / 金标三页读的就是那个场景的账本。 */
+/** 评测内核是多场景的：切到外部场景后，评测 / Rubric / 金标 / 归因几页读的就是那个场景的账本。 */
 function SuitePicker() {
   const { key, list, externals } = useSuiteLedger();
   const [error, setError] = useState("");
@@ -60,6 +61,7 @@ export function App() {
             <NavLink to="/evals">评测</NavLink>
             <NavLink to="/rubrics">Rubric</NavLink>
             <NavLink to="/gold">金标</NavLink>
+            <NavLink to="/attrib">归因</NavLink>
             <NavLink to="/tools">工具</NavLink>
             <NavLink to="/method">怎么讲</NavLink>
           </nav>
@@ -72,6 +74,7 @@ export function App() {
         <Route path="/evals" element={<EvalPage />} />
         <Route path="/rubrics" element={<RubricPage />} />
         <Route path="/gold" element={<GoldPage />} />
+        <Route path="/attrib" element={<AttribPage />} />
         <Route path="/tools" element={<ToolsPage />} />
         <Route path="/method" element={<MethodPage />} />
       </Routes>

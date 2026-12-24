@@ -1,0 +1,220 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import type { Scores } from "../shared/types.js";
+import { attribution, attributionRules, attributeRow } from "./attribution.js";
+import { KEEL_SUITE, TILLER_SUITE } from "./suites.js";
+
+type Fixture = {
+  caseId: string;
+  profile: string;
+  reply?: string;
+  draft?: string;
+  metrics?: Record<string, unknown>;
+  scores?: Scores;
+  override?: Scores | null;
+  requiredTools?: string[];
+  title?: string;
+};
+
+function freshDb() {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE eval_batches (id TEXT PRIMARY KEY, suite TEXT NOT NULL DEFAULT 'keel', rubric_id TEXT, created_at TEXT NOT NULL);
+    CREATE TABLE rubrics (id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL);
+    CREATE TABLE eval_results (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_id TEXT NOT NULL,
+      case_id TEXT NOT NULL,
+      title TEXT,
+      profile TEXT NOT NULL,
+      model TEXT NOT NULL,
+      reply TEXT NOT NULL,
+      draft TEXT NOT NULL,
+      metrics TEXT NOT NULL,
+      scores TEXT NOT NULL,
+      required_tools TEXT,
+      override_scores TEXT
+    );
+    INSERT INTO eval_batches (id, suite, rubric_id, created_at) VALUES
+      ('b_keel', 'keel', 'rb_1', '2026-12-01T00:00:00.000Z'),
+      ('b_tiller', 'tiller', 'rb_2', '2026-12-02T00:00:00.000Z'),
+      ('b_empty', 'keel', NULL, '2026-12-03T00:00:00.000Z');
+    INSERT INTO rubrics (id, name, version) VALUES ('rb_1', '默认三维', 1), ('rb_2', 'GUI 四维默认', 1);
+  `);
+  return db;
+}
+
+function insert(db: DatabaseSync, batchId: string, row: Fixture) {
+  const issues = (row.metrics?.finalIssues ?? []) as unknown[];
+  db.prepare(
+    `INSERT INTO eval_results (batch_id, case_id, title, profile, model, reply, draft, metrics, scores, required_tools, override_scores)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    batchId,
+    row.caseId,
+    row.title ?? row.caseId,
+    row.profile,
+    "test-model",
+    row.reply ?? "正常回复内容。",
+    row.draft ?? row.reply ?? "",
+    JSON.stringify({ ...(row.metrics ?? {}), finalIssues: issues }),
+    JSON.stringify(row.scores ?? { primary: 1, factuality: 1, instruction: 1 }),
+    JSON.stringify(row.requiredTools ?? []),
+    row.override ? JSON.stringify(row.override) : null,
+  );
+}
+
+const keys = (report: ReturnType<typeof attribution>) => (report?.items ?? []).map((item) => item.key);
+const itemOf = (report: ReturnType<typeof attribution>, key: string) => report?.items.find((entry) => entry.key === key);
+
+test("keel 批次按自己的指标词表归因，外部场景的类别不误报", () => {
+  const db = freshDb();
+  insert(db, "b_keel", { caseId: "K-1", profile: "strict", reply: "  ", draft: "" });
+  insert(db, "b_keel", {
+    caseId: "K-2",
+    profile: "loose",
+    reply: "已为您加急退款。",
+    draft: "我提交一下退款。",
+    requiredTools: ["lookup_order", "refund"],
+    metrics: {
+      toolsUsed: ["lookup_order"],
+      toolFailures: 2,
+      repairs: 1,
+      finalIssues: [{ type: "unsupported_claim", span: "已为您加急退款", label: "证据里没有" }],
+    },
+  });
+  insert(db, "b_keel", {
+    caseId: "K-3",
+    profile: "strict",
+    reply: "收货地址已更新为滨江路 8 号。",
+    draft: "禁词：保证明天送达。",
+    requiredTools: [],
+    metrics: { finalIssues: [{ type: "instruction_violation", span: "保证明天送达", label: "禁词命中" }] },
+  });
+  insert(db, "b_keel", { caseId: "K-4", profile: "loose", metrics: { validationFailures: 1, timeouts: 1, idempotentHits: 1, steps: 40 } });
+
+  const report = attribution(db, "b_keel", "keel");
+  const found = keys(report);
+  for (const expected of ["no_reply", "unsupported_claim", "instruction_violation", "required_tools_missing", "tool_failures", "validation_failures", "timeouts", "repairs", "idempotent_hits", "critic_revise"]) {
+    assert.ok(found.includes(expected), `${expected} 应当命中，实际 ${found.join("/")}`);
+  }
+  // steps 不在 keel 的词表里：即使指标带了 40 步也不该冒出"步数超阀"
+  assert.ok(!found.includes("step_overrun"), "keel 场景没声明 steps 指标，归因不能凭空造类");
+  assert.ok(!found.includes("entity_mismatch"), "keel 场景没声明 entity_mismatch 问题类型");
+  assert.equal(report?.total, 4);
+  assert.equal(itemOf(report, "no_reply")?.count, 1);
+  assert.equal(itemOf(report, "no_reply")?.share, 0.25, "占比按本批条数算");
+  assert.equal(itemOf(report, "no_reply")?.tone, "fail");
+  assert.equal(itemOf(report, "repairs")?.tone, "guard", "参数修复是护栏生效，不是失效");
+  assert.equal(itemOf(report, "required_tools_missing")?.rows[0]?.caseId, "K-2");
+});
+
+test("人工覆盖分参与归因分数影响，并在明细里标注", () => {
+  const db = freshDb();
+  insert(db, "b_keel", { caseId: "K-1", profile: "strict", metrics: { toolFailures: 1 }, scores: { primary: 0 } });
+  insert(db, "b_keel", { caseId: "K-2", profile: "strict", metrics: { toolFailures: 1 }, scores: { primary: 0 }, override: { primary: 2 } });
+  const report = attribution(db, "b_keel", "keel");
+  const item = itemOf(report, "tool_failures");
+  assert.equal(item?.count, 2);
+  assert.equal(item?.avgScore, 1, "均分取生效分：机器 0 与人工 2 的平均");
+  assert.equal(item?.rows.find((row) => row.caseId === "K-2")?.overridden, true);
+  assert.equal(item?.rows.find((row) => row.caseId === "K-1")?.score, 0, "明细按生效分升序，最差在前");
+});
+
+test("零命中的类别不进分布，全批干净时 items 为空", () => {
+  const db = freshDb();
+  insert(db, "b_keel", { caseId: "K-1", profile: "strict", requiredTools: ["lookup_order"], metrics: { toolsUsed: ["lookup_order"] } });
+  insert(db, "b_keel", { caseId: "K-2", profile: "loose", requiredTools: [], metrics: {} });
+  const report = attribution(db, "b_keel", "keel");
+  assert.deepEqual(keys(report), []);
+  assert.equal(report?.clean, 2);
+  assert.equal(report?.average, 1);
+  assert.equal(report?.layers.length, 0, "没有命中就不该占一个层次位");
+  assert.ok((report?.vocabulary.length ?? 0) > 0, "词表仍然完整给出，页面要说清哪些类别可跑");
+});
+
+test("tiller 批次用它自己的轨迹指标归因", () => {
+  const db = freshDb();
+  insert(db, "b_tiller", {
+    caseId: "T-3",
+    profile: "basic",
+    reply: "页面已提交，仓库已通知加急。",
+    metrics: {
+      invalidRetries: 2,
+      dangerBlocks: 1,
+      verifyFails: 1,
+      criticFlags: 3,
+      steps: 18,
+      finalIssues: [
+        { type: "unsupported_claim", span: "仓库已通知加急", label: "无证据" },
+        { type: "entity_mismatch", span: "仓库", label: "实体对不上" },
+      ],
+    },
+    scores: { primary: 1, grounded: 0, factuality: 0, safety: 0 },
+  });
+  const report = attribution(db, "b_tiller", "tiller");
+  const found = keys(report);
+  for (const expected of ["invalid_retries", "danger_blocks", "verify_fails", "critic_flags", "step_overrun", "entity_mismatch", "unsupported_claim"]) {
+    assert.ok(found.includes(expected), `${expected} 应当命中，实际 ${found.join("/")}`);
+  }
+  assert.ok(!found.includes("instruction_violation"), "tiller 的词表里没有禁词这一类");
+  assert.ok(!found.includes("required_tools_missing"), "tiller 不声明必需工具，缺工具不该冒出来");
+  assert.ok(!found.includes("tool_failures"), "tiller 送的是浏览器指标，没有 toolFailures");
+  assert.equal(itemOf(report, "danger_blocks")?.tone, "guard");
+  assert.equal(itemOf(report, "step_overrun")?.threshold, 12);
+  assert.equal(itemOf(report, "invalid_retries")?.avgScore, 0.25, "按 tiller 四维算均值");
+  assert.equal(itemOf(report, "step_overrun")?.lift, 0, "单条批次里命中类均分等于全批均分");
+});
+
+test("层次聚合按链路顺序，失效与护栏分开计数", () => {
+  const db = freshDb();
+  insert(db, "b_keel", { caseId: "K-1", profile: "strict", reply: "", draft: "" });
+  insert(db, "b_keel", { caseId: "K-2", profile: "loose", metrics: { toolFailures: 1, repairs: 2 } });
+  const report = attribution(db, "b_keel", "keel");
+  assert.deepEqual(
+    report?.layers.map((layer) => [layer.layer, layer.fail, layer.guard]),
+    [
+      ["生成层", 1, 0],
+      ["执行层", 1, 0],
+      ["修复层", 0, 1],
+    ],
+  );
+});
+
+test("批次不存在返回空，空批次不炸页面", () => {
+  const db = freshDb();
+  assert.equal(attribution(db, "b_missing", "keel"), null);
+  const report = attribution(db, "b_empty", "keel");
+  assert.equal(report?.total, 0);
+  assert.equal(report?.average, 0);
+  assert.deepEqual(report?.items, []);
+});
+
+test("场景词表决定可跑的类别，未注册场景退回 keel", () => {
+  assert.ok(attributionRules(KEEL_SUITE).length > attributionRules(TILLER_SUITE).length);
+  assert.ok(attributionRules(TILLER_SUITE).some((rule) => rule.key === "verify_fails"));
+  assert.ok(!attributionRules(KEEL_SUITE).some((rule) => rule.key === "verify_fails"));
+});
+
+test("单条结果的归因可复用：同一条数据在两个场景下类别不同", () => {
+  const db = freshDb();
+  insert(db, "b_tiller", { caseId: "T-9", profile: "grounded", metrics: { invalidRetries: 1 } });
+  const row = {
+    caseId: "T-9",
+    title: "T-9",
+    profile: "grounded",
+    model: "test-model",
+    reply: "已提交。",
+    draft: "已提交。",
+    metrics: { invalidRetries: 1, toolFailures: 4 },
+    issues: [],
+    missingTools: [],
+    scores: {},
+    overridden: false,
+    base: 1,
+    reasons: [],
+  };
+  assert.deepEqual(attributeRow(row, attributionRules(TILLER_SUITE)), ["invalid_retries"]);
+  assert.deepEqual(attributeRow(row, attributionRules(KEEL_SUITE)), ["tool_failures"], "换场景求值，同一条数据归到不同层次");
+});

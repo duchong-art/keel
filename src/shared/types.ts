@@ -237,6 +237,48 @@ export type CalibrationReport = {
   disagreements: CalibrationRow[];
 };
 
+export type AttributionTone = "fail" | "guard";
+
+export type AttributionRow = {
+  caseId: string;
+  title: string;
+  profile: ProfileId;
+  model: string;
+  score: number;
+  reasons: string[];
+  snippet: string;
+  overridden: boolean;
+};
+
+export type AttributionItem = {
+  key: string;
+  label: string;
+  layer: string;
+  tone: AttributionTone;
+  action: string;
+  threshold?: number;
+  count: number;
+  share: number;
+  avgScore: number | null;
+  lift: number | null;
+  byProfile: Record<string, number>;
+  rows: AttributionRow[];
+};
+
+export type AttributionReport = {
+  batchId: string;
+  suite: SuiteKey;
+  createdAt: string;
+  rubric: { name: string; version: number } | null;
+  total: number;
+  profiles: ProfileId[];
+  average: number;
+  clean: number;
+  layers: { layer: string; fail: number; guard: number }[];
+  vocabulary: { key: string; label: string; layer: string; tone: AttributionTone }[];
+  items: AttributionItem[];
+};
+
 export type PromptVersion = {
   id: string;
   name: string;

@@ -1,4 +1,4 @@
-import type { CalibrationReport, CaseHit, EvalBatch, GoldLabel, Profile, ProfileId, PromptVersion, RescoreReport, Rubric, Scores, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
+import type { AttributionReport, CalibrationReport, CaseHit, EvalBatch, GoldLabel, Profile, ProfileId, PromptVersion, RescoreReport, Rubric, Scores, SettingsView, TicketDetail, ToolSpec, TraceEvent } from "../../src/shared/types";
 
 export type TicketCard = {
   id: string;
@@ -194,6 +194,12 @@ export async function runCalibration(suite = "keel") {
   });
   if (!response.ok) throw new Error(await readError(response));
   return response.json() as Promise<CalibrationReport>;
+}
+
+export async function getAttribution(suite = "keel") {
+  const response = await fetch(`/api/attribution?suite=${encodeURIComponent(suite)}`);
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<AttributionReport>;
 }
 
 export function exportCsvUrl(suite = "keel") {
