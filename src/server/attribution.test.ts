@@ -164,6 +164,38 @@ test("换 rubric 版本重算：命中分布不动，均分与下钻排序跟着
     "归因只看轨迹指标，换打分口径不该动命中条数",
   );
   assert.equal(itemOf(recomputed, "tool_failures")?.lift, 0, "同分时落差为 0");
+  assert.deepEqual(stored?.layers.map((layer) => [layer.layer, layer.fail, layer.avgScore]), [["执行层", 2, 1.5]]);
+  assert.equal(stored?.cleanScore, null, "一条也没洗干净时不给零归因均分");
+  assert.deepEqual(
+    recomputed?.layers.map((layer) => [layer.layer, layer.fail, layer.avgScore]),
+    [["执行层", 2, 0]],
+    "命中条数与层次形状不动，层卡的均分跟着打分口径动",
+  );
+});
+
+test("层卡的命中均分按用例去重，同层多类命中不把一条算两遍", () => {
+  const db = freshDb();
+  insert(db, "b_keel", {
+    caseId: "K-1",
+    profile: "strict",
+    metrics: { toolFailures: 1, validationFailures: 1, chunks: 1 },
+    scores: { primary: 2, factuality: 2, instruction: 2 },
+  });
+  insert(db, "b_keel", {
+    caseId: "K-2",
+    profile: "loose",
+    metrics: { toolFailures: 1, chunks: 1 },
+    scores: { primary: 0, factuality: 0, instruction: 0 },
+  });
+  const report = attribution(db, "b_keel", "keel");
+  const layer = report?.layers.find((entry) => entry.layer === "执行层");
+  assert.equal(layer?.fail, 3, "计数按类别累计，一条用例占两类算三条");
+  assert.equal(layer?.avgScore, 1, "均分按用例去重：(2 + 0) / 2");
+  assert.deepEqual(
+    report?.layers.map((entry) => entry.layer),
+    ["执行层"],
+    "有分片数就不该同时占一个渲染层",
+  );
 });
 
 test("重算口径下人工覆盖仍然优先", () => {

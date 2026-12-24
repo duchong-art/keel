@@ -280,7 +280,10 @@ export type AttributionReport = {
   profiles: ProfileId[];
   average: number;
   clean: number;
-  layers: { layer: string; fail: number; guard: number }[];
+  /** 零归因那条用例的生效均分：和层次卡的命中均分对照，才看得出归因命中到底拖了多少分。 */
+  cleanScore: number | null;
+  /** 该层命中的用例（去重）生效均分，随打分口径变；条数不随口径变。 */
+  layers: { layer: string; fail: number; guard: number; avgScore: number | null }[];
   vocabulary: { key: string; label: string; layer: string; tone: AttributionTone }[];
   items: AttributionItem[];
 };

@@ -18,7 +18,7 @@ import { DEFAULT_SUITE, suiteOr } from "./suites.js";
 /**
  * 归因不读批次里记的失效标签快照，而是从已落库的 metrics / reply / draft / scores 现算。
  * 这样改一次归因词表，历史批次立刻跟着变——快照只能证明"当时怎么判的"，归因要回答"现在这批该怎么修"。
- * 类别命中只看轨迹指标，所以换 rubric 版本重算时分布不动，动的是均分落差与下钻排序。
+ * 类别命中只看轨迹指标，所以换 rubric 版本重算时分布与条数不动，动的是各处均分读数和下钻排序。
  */
 type TraceRow = {
   caseId: string;
@@ -343,16 +343,27 @@ export function attribution(
     .filter((item) => item.count > 0)
     .sort((a, b) => (a.tone === b.tone ? b.count - a.count : a.tone === "fail" ? -1 : 1));
 
-  const buckets = new Map<string, { fail: number; guard: number }>();
+  const buckets = new Map<string, { fail: number; guard: number; hits: Set<TraceRow> }>();
   for (const rule of rules) {
-    const count = rows.filter((row) => row.reasons.includes(rule.key)).length;
-    if (!count) continue;
-    const bucket = buckets.get(rule.layer) ?? { fail: 0, guard: 0 };
-    if (rule.tone === "fail") bucket.fail += count;
-    else bucket.guard += count;
+    const hits = rows.filter((row) => row.reasons.includes(rule.key));
+    if (!hits.length) continue;
+    const bucket = buckets.get(rule.layer) ?? { fail: 0, guard: 0, hits: new Set<TraceRow>() };
+    if (rule.tone === "fail") bucket.fail += hits.length;
+    else bucket.guard += hits.length;
+    // 一条用例在同层里被多类命中只算一次均分，否则"错得最多"的层会被重复计数推离真实水平。
+    for (const row of hits) bucket.hits.add(row);
     buckets.set(rule.layer, bucket);
   }
-  const layers = LAYER_ORDER.filter((layer) => buckets.has(layer)).map((layer) => ({ layer, ...buckets.get(layer)! }));
+  const layers = LAYER_ORDER.filter((layer) => buckets.has(layer)).map((layer) => {
+    const bucket = buckets.get(layer)!;
+    return {
+      layer,
+      fail: bucket.fail,
+      guard: bucket.guard,
+      avgScore: mean([...bucket.hits].map((row) => row.base)),
+    };
+  });
+  const cleanRows = rows.filter((row) => row.reasons.length === 0);
 
   return {
     batchId,
@@ -365,7 +376,8 @@ export function attribution(
     total: rows.length,
     profiles: profileOrder.length ? profileOrder : spec.profiles,
     average,
-    clean: rows.filter((row) => row.reasons.length === 0).length,
+    clean: cleanRows.length,
+    cleanScore: mean(cleanRows.map((row) => row.base)),
     layers,
     vocabulary: rules.map((rule) => ({ key: rule.key, label: rule.label, layer: rule.layer, tone: rule.tone })),
     items,

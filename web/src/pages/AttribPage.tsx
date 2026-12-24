@@ -129,7 +129,7 @@ export function AttribPage() {
       {rescoring && (
         <p className="hint">
           {report.scoreChanges
-            ? `按 ${report.rubric?.name} v${report.rubric?.version} 重算：${report.scoreChanges}/${report.total} 条机器分变了。命中条数不动——归因只看轨迹指标；动的是命中均分、相对全批的落差和下钻排序。人工覆盖过的条目保留原判定，不参与重算。`
+            ? `按 ${report.rubric?.name} v${report.rubric?.version} 重算：${report.scoreChanges}/${report.total} 条机器分变了。命中条数不动——归因只看轨迹指标；动的是层次卡的命中均分、类别落差和下钻排序。人工覆盖过的条目保留原判定，不参与重算。`
             : `按 ${report.rubric?.name} v${report.rubric?.version} 重算后 ${report.total} 条机器分与落库完全一致，所以看板不动：这版规则对本批没有判定差异。`}
         </p>
       )}
@@ -143,12 +143,14 @@ export function AttribPage() {
                   <b>{layer.layer}</b>
                   <span>{layer.fail} 条失效</span>
                   <em className="dim">{layer.guard} 条护栏生效</em>
+                  <AvgTag value={layer.avgScore} average={report.average} label="命中均分" />
                 </div>
               ))}
               <div className="attrib-layer clean">
                 <b>零归因</b>
                 <span>{report.clean} 条</span>
                 <em className="dim">占比 {report.total ? Math.round((report.clean / report.total) * 100) : 0}%</em>
+                <AvgTag value={report.cleanScore} average={report.average} label="均分" />
               </div>
             </div>
             <div className="attrib-bars">
@@ -176,7 +178,7 @@ export function AttribPage() {
               ))}
             </div>
             <p className="hint">
-              条形长度是命中条数占本批的比例。护栏类（绿色）不是失败：它说明机制挡住了问题，只用来判断这套护栏值不值得留成本。
+              条形长度是命中条数占本批的比例，这部分与打分口径无关；卡片里的命中均分会跟着口径动。护栏类（绿色）不是失败：它说明机制挡住了问题，只用来判断这套护栏值不值得留成本。
             </p>
           </div>
           {active ? (
@@ -189,6 +191,23 @@ export function AttribPage() {
         </div>
       )}
     </main>
+  );
+}
+
+/** 层卡上的分数读数：相对全批均分染个色，换口径时这里动、条数不动。 */
+function AvgTag({ value, average, label }: { value: number | null; average: number; label: string }) {
+  if (value === null) {
+    return (
+      <em className="attrib-avg na">
+        {label} —
+      </em>
+    );
+  }
+  const tone = value <= average - 0.15 ? "bad" : value >= average + 0.15 ? "good" : "warn";
+  return (
+    <em className={`attrib-avg ${tone}`}>
+      {label} {value.toFixed(2)}
+    </em>
   );
 }
 

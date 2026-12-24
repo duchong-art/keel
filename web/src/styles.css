@@ -1606,6 +1606,30 @@ li {
   color: var(--good);
 }
 
+/* 层卡里的分数读数：跟着打分口径动，和上方不动的条数形成对照 */
+.attrib-avg {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-style: normal;
+  letter-spacing: 0.02em;
+}
+
+.attrib-avg.bad {
+  color: var(--bad);
+}
+
+.attrib-avg.warn {
+  color: var(--warn);
+}
+
+.attrib-avg.good {
+  color: var(--good);
+}
+
+.attrib-avg.na {
+  color: var(--ink-faint);
+}
+
 .attrib-bars {
   display: flex;
   flex-direction: column;
