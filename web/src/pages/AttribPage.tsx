@@ -51,8 +51,8 @@ export function AttribPage() {
   const items = report?.items ?? [];
   const max = Math.max(1, ...items.map((item) => item.count));
   const active = items.find((item) => item.key === pick) ?? items[0] ?? null;
-  // 选回批次自己那版时数字与记账完全一致，不必再解释一遍"换口径"
-  const rescoring = report?.scoreSource === "recomputed" && report.rubric?.version !== report.batchRubric?.version;
+  // 只要显式选了版本就给反馈：命中条数本来就不会动，得说清分数到底变没变
+  const rescoring = report?.scoreSource === "recomputed";
 
   const drill = useMemo(() => {
     const rows = active?.rows ?? [];
@@ -86,11 +86,11 @@ export function AttribPage() {
             <label className="rubric-pick">
               <span>打分口径</span>
               <select value={scoring} onChange={(event) => chooseScoring(event.target.value)} disabled={busy}>
-                <option value="">记账原分（不重算）</option>
+                <option value="">落库分（跑批当时）</option>
                 {rubrics.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name} v{item.version}
-                    {report?.batchRubric?.version === item.version ? " · 原口径" : ""}
+                    {report?.batchRubric?.version === item.version ? " · 落库口径" : ""}
                   </option>
                 ))}
               </select>
@@ -128,9 +128,9 @@ export function AttribPage() {
       )}
       {rescoring && (
         <p className="hint">
-          分数口径换成了 {report.rubric?.name} v{report.rubric?.version}（批次记账原口径{" "}
-          {report.batchRubric ? `v${report.batchRubric.version}` : "未记录"}）：命中条数不动——归因只看轨迹指标；
-          动的是命中均分、相对全批的落差和下钻排序。人工覆盖过的条目保留原判定，不参与重算。
+          {report.scoreChanges
+            ? `按 ${report.rubric?.name} v${report.rubric?.version} 重算：${report.scoreChanges}/${report.total} 条机器分变了。命中条数不动——归因只看轨迹指标；动的是命中均分、相对全批的落差和下钻排序。人工覆盖过的条目保留原判定，不参与重算。`
+            : `按 ${report.rubric?.name} v${report.rubric?.version} 重算后 ${report.total} 条机器分与落库完全一致，所以看板不动：这版规则对本批没有判定差异。`}
         </p>
       )}
       {busy && <p className="hint">归因中……</p>}

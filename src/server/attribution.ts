@@ -269,16 +269,18 @@ export function attribution(
     override_scores: string | null;
   }[];
 
-  const rows: TraceRow[] = results.map((item) => {
+  const rows: TraceRow[] = [];
+  let changed = 0;
+  for (const item of results) {
     const metrics = JSON.parse(item.metrics) as RubricMetrics;
     const toolsUsed = Array.isArray(metrics.toolsUsed) ? (metrics.toolsUsed as string[]) : [];
     // 外部场景的 issues 随指标提交时已并进 finalIssues（见 evalcore.toStoredMetrics）。
     const issues = Array.isArray(metrics.finalIssues) ? (metrics.finalIssues as Issue[]) : [];
     const required = spec.hasRequiredTools && item.required_tools ? (JSON.parse(item.required_tools) as string[]) : [];
     // 选中版本重算走的是与 /api/rubrics/rescore 同一条求值路径，人工覆盖仍然优先。
-    const scores = scoring
-      ? evaluate(scoring, { reply: item.reply, requiredTools: required, metrics, issues }).scores
-      : (JSON.parse(item.scores) as Scores);
+    const booked = JSON.parse(item.scores) as Scores;
+    const scores = scoring ? evaluate(scoring, { reply: item.reply, requiredTools: required, metrics, issues }).scores : booked;
+    if (scoring && JSON.stringify(scores) !== JSON.stringify(booked)) changed += 1;
     const override = item.override_scores ? (JSON.parse(item.override_scores) as Scores) : null;
     const base = effectiveScore(scores, override);
     const row: TraceRow = {
@@ -297,8 +299,8 @@ export function attribution(
       reasons: [],
     };
     row.reasons = attributeRow(row, rules);
-    return row;
-  });
+    rows.push(row);
+  }
 
   const average = mean(rows.map((row) => row.base)) ?? 0;
   const profileOrder = spec.profiles.filter((profile) => rows.some((row) => row.profile === profile));
@@ -359,6 +361,7 @@ export function attribution(
     rubric: scoring ? { name: scoring.name, version: scoring.version } : batchRubric,
     batchRubric,
     scoreSource: scoring ? "recomputed" : "batch",
+    scoreChanges: scoring ? changed : null,
     total: rows.length,
     profiles: profileOrder.length ? profileOrder : spec.profiles,
     average,

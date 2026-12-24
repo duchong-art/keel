@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { Rubric, Scores } from "../shared/types.js";
 import { attribution, attributionRules, attributeRow } from "./attribution.js";
-import { BUILTIN_RUBRIC } from "./rubric.js";
+import { BUILTIN_RUBRIC, evaluate } from "./rubric.js";
 import { KEEL_SUITE, TILLER_SUITE } from "./suites.js";
 
 /** 一个更狠的口径：工具失败直接压主需 0 档，单维度打分。 */
@@ -147,14 +147,16 @@ test("换 rubric 版本重算：命中分布不动，均分与下钻排序跟着
   insert(db, "b_keel", { caseId: "K-2", profile: "loose", metrics: { toolFailures: 1 }, scores: { primary: 2, factuality: 2, instruction: 2 } });
 
   const stored = attribution(db, "b_keel", "keel");
-  assert.equal(stored?.scoreSource, "batch", "不带版本时读批次记账分");
+  assert.equal(stored?.scoreSource, "batch", "不带版本时读落库分");
+  assert.equal(stored?.scoreChanges, null, "没重算就没有差异可言");
   assert.equal(stored?.average, 1.5);
   assert.equal(itemOf(stored, "tool_failures")?.rows[0]?.caseId, "K-1");
 
   const recomputed = attribution(db, "b_keel", "keel", HARSHER_RUBRIC);
   assert.equal(recomputed?.scoreSource, "recomputed");
+  assert.equal(recomputed?.scoreChanges, 2, "两条都被新版压到 0 档");
   assert.deepEqual(recomputed?.rubric, { name: "工具零容忍", version: 4 });
-  assert.deepEqual(recomputed?.batchRubric, { name: "默认三维", version: 1 }, "看板要说清批次原本按哪版记账");
+  assert.deepEqual(recomputed?.batchRubric, { name: "默认三维", version: 1 }, "看板要说清批次落库时按哪版");
   assert.equal(recomputed?.average, 0, "新版把有工具失败的全压到 0 档");
   assert.deepEqual(
     recomputed?.items.map((item) => [item.key, item.count]),
@@ -174,6 +176,17 @@ test("重算口径下人工覆盖仍然优先", () => {
   const item = itemOf(report, "validation_failures");
   assert.equal(item?.rows[0]?.caseId, "K-2", "人工覆盖的 0 分排在最差位");
   assert.equal(item?.rows[0]?.overridden, true);
+});
+
+test("重算与落库完全一致时差异条数为 0，页面据此解释看板为何不动", () => {
+  const db = freshDb();
+  const metrics = { toolFailures: 1, finalIssues: [] };
+  const reply = "已为您提交退款申请。";
+  // 落库分就按 BUILTIN_RUBRIC 的口径写，所以选回同一版重算必然一条不变
+  const booked = evaluate(BUILTIN_RUBRIC, { reply, requiredTools: [], metrics, issues: [] }).scores;
+  insert(db, "b_keel", { caseId: "K-1", profile: "strict", reply, metrics, scores: booked });
+  assert.equal(attribution(db, "b_keel", "keel", BUILTIN_RUBRIC)?.scoreChanges, 0);
+  assert.equal(attribution(db, "b_keel", "keel", HARSHER_RUBRIC)?.scoreChanges, 1);
 });
 
 test("零命中的类别不进分布，全批干净时 items 为空", () => {

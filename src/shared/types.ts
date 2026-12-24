@@ -274,6 +274,8 @@ export type AttributionReport = {
   /** 批次当初记账用的版本，用来区分"重算"与"原口径"。 */
   batchRubric: { name: string; version: number } | null;
   scoreSource: "batch" | "recomputed";
+  /** 按选中版本重算后机器分发生变化的条数；未重算时为 null。为 0 就说明看板不动是正常的。 */
+  scoreChanges: number | null;
   total: number;
   profiles: ProfileId[];
   average: number;
