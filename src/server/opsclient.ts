@@ -118,7 +118,10 @@ export async function probeOps(fetcher: typeof fetch = globalThis.fetch): Promis
     reachable = true;
     detail = `后端在线，契约 ${index.title} ${index.version}（${index.operations.length} 个 operation）`;
   } catch (error) {
-    if (!local) loadOpsContract();
+    // 「探活并重读契约」在镜像这条路上也得真的重读，否则改完 openapi.json 要重启进程才生效；
+    // 只换契约不重建镜像，不然探活一次就把写状态和限流计数清空了。
+    if (local) setSpecSource(readJson("ops/openapi.json"));
+    else loadOpsContract();
     transport = "local";
     reachable = false;
     const message = error instanceof Error ? error.message : "不可达";
