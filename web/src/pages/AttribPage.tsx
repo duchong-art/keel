@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { AttributionItem, AttributionReport, Rubric } from "../../../src/shared/types";
 import { exportCsvUrl, getAttribution, getRubrics } from "../api";
 import { localStamp } from "../labels";
-import { useSuiteLedger } from "../suite";
+import { runSourceOf, useSuiteLedger } from "../suite";
 
 /** 一屏要能读出：哪层最烂、哪类最多、这类拖了多少分、点进去是谁。 */
 export function AttribPage() {
@@ -123,7 +123,7 @@ export function AttribPage() {
       {error && <p className="banner">{error}</p>}
       {!own && !error && (
         <p className="hint">
-          这批指标由 {spec?.label ?? key} 推过来：归因只读已落库的 metrics / issues / reply，不改打分口径，调用方那边重跑一次就能对齐。
+          这批指标来自 {spec?.label ?? key}（跑测在{runSourceOf(spec)}）：归因只读已落库的 metrics / issues / reply，不改打分口径，那一侧重跑一次就能对齐。
         </p>
       )}
       {rescoring && (
@@ -185,7 +185,7 @@ export function AttribPage() {
             <AttribDetail item={active} average={report.average} drill={drill} filter={filter} onFilter={setFilter} total={report.total} profiles={report.profiles} />
           ) : (
             <section className="compare">
-              <p className="hit-empty">{own ? "先跑一轮评测（运行页或评测页），这里就有分布。" : "等调用方提交一批指标，这里就有分布。"}</p>
+              <p className="hit-empty">{own ? "先跑一轮评测（运行页或评测页），这里就有分布。" : `等${runSourceOf(spec)}提交一批指标，这里就有分布。`}</p>
             </section>
           )}
         </div>

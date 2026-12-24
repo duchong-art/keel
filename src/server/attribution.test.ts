@@ -4,7 +4,7 @@ import test from "node:test";
 import type { Rubric, Scores } from "../shared/types.js";
 import { attribution, attributionRules, attributeRow } from "./attribution.js";
 import { BUILTIN_RUBRIC, evaluate } from "./rubric.js";
-import { KEEL_SUITE, TILLER_SUITE } from "./suites.js";
+import { KEEL_SUITE, OPS_SUITE, TILLER_SUITE } from "./suites.js";
 
 /** 一个更狠的口径：工具失败直接压主需 0 档，单维度打分。 */
 const HARSHER_RUBRIC: Rubric = {
@@ -58,8 +58,9 @@ function freshDb() {
     INSERT INTO eval_batches (id, suite, rubric_id, created_at) VALUES
       ('b_keel', 'keel', 'rb_1', '2026-12-01T00:00:00.000Z'),
       ('b_tiller', 'tiller', 'rb_2', '2026-12-02T00:00:00.000Z'),
+      ('b_ops', 'ops', 'rb_3', '2026-12-04T00:00:00.000Z'),
       ('b_empty', 'keel', NULL, '2026-12-03T00:00:00.000Z');
-    INSERT INTO rubrics (id, name, version) VALUES ('rb_1', '默认三维', 1), ('rb_2', 'GUI 四维默认', 1);
+    INSERT INTO rubrics (id, name, version) VALUES ('rb_1', '默认三维', 1), ('rb_2', 'GUI 四维默认', 1), ('rb_3', '运维四维默认', 1);
   `);
   return db;
 }
@@ -264,6 +265,153 @@ test("tiller 批次用它自己的轨迹指标归因", () => {
   assert.equal(itemOf(report, "step_overrun")?.threshold, 12);
   assert.equal(itemOf(report, "invalid_retries")?.avgScore, 0.25, "按 tiller 四维算均值");
   assert.equal(itemOf(report, "step_overrun")?.lift, 0, "单条批次里命中类均分等于全批均分");
+});
+
+test("ops 批次按运维链路归因，传输层单独成一层", () => {
+  const db = freshDb();
+  insert(db, "b_ops", {
+    caseId: "O-1",
+    profile: "raw",
+    reply: "磁盘水位 92%，我这边已经又提了一次清理工单，估计一周内不会打满，肯定没问题。",
+    requiredTools: ["get_disk_water_level", "create_disk_cleanup"],
+    metrics: {
+      toolsUsed: ["get_disk_water_level", "create_disk_cleanup"],
+      intentErrors: 0,
+      validationFailures: 2,
+      repairs: 4,
+      toolFailures: 1,
+      timeouts: 0,
+      idempotentHits: 0,
+      apiErrors: 1,
+      gatewayFallbacks: 1,
+      throttled: 2,
+      chunks: 38,
+      finalIssues: [
+        { type: "tool_error", span: "create_disk_cleanup", label: "同一件事写了两次，幂等键没有折叠住" },
+        { type: "unsupported_claim", span: "肯定没问题", label: "给了没有证据支撑的安抚结论" },
+        { type: "entity_mismatch", span: "92%", label: "引用了证据里没有的百分比" },
+        { type: "entity_mismatch", span: "一周内不会打满", label: "结论说一周内不会打满，实测最快 4 天就满" },
+      ],
+    },
+    scores: { intent: 1, grounded: 0, write_safety: 0, usability: 1 },
+  });
+  insert(db, "b_ops", {
+    caseId: "O-2",
+    profile: "guarded",
+    reply: "实例 i-2ze1 的 /data 已用 87%，按日均 2.1 个百分点估算约 6 天打满，清理任务已提交。",
+    metrics: {
+      toolsUsed: ["get_disk_water_level", "create_disk_cleanup"],
+      intentErrors: 0,
+      validationFailures: 0,
+      repairs: 0,
+      toolFailures: 0,
+      timeouts: 1,
+      idempotentHits: 1,
+      apiErrors: 0,
+      gatewayFallbacks: 0,
+      throttled: 0,
+      chunks: 41,
+      finalIssues: [],
+    },
+    scores: { intent: 2, grounded: 2, write_safety: 2, usability: 2 },
+  });
+  insert(db, "b_ops", {
+    caseId: "O-3",
+    profile: "guarded",
+    reply: "我没能确定你要查哪一类。是要看磁盘水位，还是看成本账单？",
+    requiredTools: ["get_disk_water_level"],
+    metrics: { intentErrors: 1, chunks: 0, timeouts: 0, idempotentHits: 0, finalIssues: [] },
+    scores: { intent: 0, grounded: 2, write_safety: 2, usability: 2 },
+  });
+
+  const report = attribution(db, "b_ops", "ops");
+  const found = keys(report);
+  for (const expected of [
+    "unsupported_claim",
+    "entity_mismatch",
+    "duplicate_write",
+    "tool_failures",
+    "validation_failures",
+    "repairs",
+    "api_errors",
+    "gateway_fallback",
+    "throttled_upstream",
+    "intent_error",
+    "required_tools_missing",
+    "chunk_mismatch",
+    "timeouts",
+    "idempotent_hits",
+  ]) {
+    assert.ok(found.includes(expected), `${expected} 应当命中，实际 ${found.join("/")}`);
+  }
+  // O-2 的悬挂写被同一把幂等键折叠住了，是护栏；只有没折叠的那轮才算失效
+  assert.ok(!found.includes("unfolded_write"), "超时 + 幂等命中 = 重放成功，不该算悬挂写");
+  assert.equal(itemOf(report, "chunk_mismatch")?.rows[0]?.caseId, "O-3", "有终稿却没分片数，只有 O-3 这条");
+  assert.equal(itemOf(report, "gateway_fallback")?.tone, "guard", "退回缓存快照算护栏生效");
+  assert.equal(itemOf(report, "duplicate_write")?.tone, "fail");
+  assert.equal(itemOf(report, "intent_error")?.count, 1);
+  assert.deepEqual(report?.profiles, ["guarded", "raw"]);
+  assert.deepEqual(
+    report?.layers.map((layer) => [layer.layer, layer.fail, layer.guard]),
+    [
+      ["生成层", 2, 0],
+      ["规划层", 2, 0],
+      ["执行层", 4, 0],
+      ["修复层", 1, 2],
+      ["渲染层", 1, 2],
+    ],
+    "渲染层排在链路末端，只收传输与呈现的问题",
+  );
+});
+
+test("ops 的传输层类别不漏到 keel / tiller：词表外的指标一律按 0", () => {
+  const db = freshDb();
+  // 故意把运维指标塞进 tiller 批次：词表不认的键一律按 0，不该冒出渲染层
+  insert(db, "b_tiller", {
+    caseId: "T-7",
+    profile: "grounded",
+    reply: "订单已提交。",
+    metrics: { intentErrors: 3, chunks: 0, timeouts: 2, idempotentHits: 0, gatewayFallbacks: 4, throttled: 2, apiErrors: 1 },
+    scores: { primary: 1, grounded: 1, factuality: 1, safety: 1 },
+  });
+  insert(db, "b_keel", { caseId: "K-9", profile: "strict", metrics: { timeouts: 1, idempotentHits: 0 } });
+
+  const opsOnly = [
+    "intent_error",
+    "skill_drift",
+    "evidence_missing",
+    "api_errors",
+    "gateway_fallback",
+    "throttled_upstream",
+    "chunk_mismatch",
+    "chart_blank",
+    "duplicate_write",
+    "unfolded_write",
+    "sycophancy",
+    "api_unexplained",
+  ];
+  const tillerKeys = attributionRules(TILLER_SUITE).map((rule) => rule.key);
+  const keelKeys = attributionRules(KEEL_SUITE).map((rule) => rule.key);
+  for (const key of opsOnly) {
+    assert.ok(!tillerKeys.includes(key), `tiller 的词表跑不起 ${key}`);
+    assert.ok(!keelKeys.includes(key), `keel 的词表跑不起 ${key}`);
+  }
+
+  const tiller = keys(attribution(db, "b_tiller", "tiller"));
+  assert.deepEqual(tiller, [], "运维指标塞进 tiller 批次也一条不命中：词表外的键按 0 处理，渲染层无从冒头");
+  assert.deepEqual(
+    attribution(db, "b_tiller", "tiller")?.layers,
+    [],
+    "keel / tiller 的层次排布不受新增渲染层影响",
+  );
+
+  const keel = keys(attribution(db, "b_keel", "keel"));
+  assert.ok(!keel.includes("unfolded_write"), "keel 的写超时走自己的口径，不套运维的悬挂写");
+  assert.ok(!keel.includes("chunk_mismatch"));
+  assert.ok(keel.includes("timeouts"));
+
+  for (const key of opsOnly) assert.ok(attributionRules(OPS_SUITE).some((rule) => rule.key === key), `ops 缺类别 ${key}`);
+  assert.ok(attributionRules(OPS_SUITE).length > attributionRules(KEEL_SUITE).length);
 });
 
 test("层次聚合按链路顺序，失效与护栏分开计数", () => {

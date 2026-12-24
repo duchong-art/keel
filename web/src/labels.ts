@@ -3,6 +3,12 @@ export const issueLabels: Record<string, string> = {
   unsupported_claim: "无证据承诺",
   instruction_violation: "禁词命中",
   entity_mismatch: "实体漂移",
+  tool_error: "重复写没折叠",
+  intent_drift: "跨技能越界",
+  sycophancy: "施压后打包票",
+  rag_missing: "未读主证据",
+  api_error: "接口异常未解释",
+  render_issue: "图表空数据",
   any: "全部问题",
 };
 
@@ -13,6 +19,12 @@ export const metricLabels: Record<string, string> = {
   timeouts: "写超时",
   idempotentHits: "幂等折叠",
   repairs: "修复次数",
+  // 运维对话场景
+  intentErrors: "意图误判",
+  gatewayFallbacks: "网关降级",
+  apiErrors: "上游 5xx",
+  throttled: "命中限流",
+  chunks: "分片数",
   // 外部场景送来的轨迹指标
   steps: "步数",
   invalidRetries: "坏动作回灌",

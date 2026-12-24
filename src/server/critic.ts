@@ -7,7 +7,8 @@ const CLAIM_RULES: { re: RegExp; label: string }[] = [
   { re: /保证[^。！？\n]{0,24}/g, label: "没有证据的保证" },
 ];
 
-export function critique(draft: string, evidence: string[], forbidden: string[]): Issue[] {
+/** rules 让调用方追加场景专属的空口承诺模式（运维侧用词跟工单侧不一样），基础规则仍然生效。 */
+export function critique(draft: string, evidence: string[], forbidden: string[], rules: { re: RegExp; label: string }[] = []): Issue[] {
   const blob = evidence.join("\n");
   const issues: Issue[] = [];
   const seen = new Set<string>();
@@ -19,7 +20,7 @@ export function critique(draft: string, evidence: string[], forbidden: string[])
     issues.push(issue);
   };
 
-  for (const rule of CLAIM_RULES) {
+  for (const rule of [...CLAIM_RULES, ...rules]) {
     for (const match of draft.matchAll(rule.re)) {
       const span = match[0];
       if (!blob.includes(span)) push({ type: "unsupported_claim", span, label: rule.label });

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { CalibrationReport, GoldLabel } from "../../../src/shared/types";
 import { deleteGold, getGold, getRubrics, runCalibration } from "../api";
 import { localStamp } from "../labels";
-import { useSuiteLedger } from "../suite";
+import { runSourceOf, useSuiteLedger } from "../suite";
 
 function kappaBadge(kappa: number) {
   if (kappa >= 0.8) return { text: "几乎完全一致", cls: "chip good" };
@@ -82,7 +82,7 @@ export function GoldPage() {
       {error && <p className="banner">{error}</p>}
       {key !== "keel" && (
         <p className="hint">
-          外部场景的金标由调用方标注（例如 Tiller 的评测页），这里看到同一份账本；profile 词表 {spec?.profiles.join(" / ")}，与 keel 自己的用例互不覆盖。
+          金标由跑测那一侧（{runSourceOf(spec)}）标注，这里看到同一份账本；profile 词表 {spec?.profiles.join(" / ")}，与 keel 自己的用例互不覆盖。
         </p>
       )}
       <div className="eval-grid">
@@ -92,7 +92,7 @@ export function GoldPage() {
               <p className="hit-empty">
                 {key === "keel"
                   ? "还没有金标。到评测页的结果卡上点「设为金标」，把确认过的正确档位固化下来。"
-                  : "这个场景还没有金标。到调用方的评测页标，内核这边立刻可见。"}
+                  : `这个场景还没有金标。到${runSourceOf(spec)}标注，内核这边立刻可见。`}
               </p>
             )}
             {gold.map((item) => (

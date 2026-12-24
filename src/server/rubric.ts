@@ -17,7 +17,7 @@ import type {
   SuiteSpec,
 } from "../shared/types.js";
 import { scriptById } from "./cases.js";
-import { DEFAULT_SUITE, KEEL_SUITE, TILLER_BUILTIN_RUBRIC, TILLER_SUITE, suiteByKey, suiteOr } from "./suites.js";
+import { DEFAULT_SUITE, KEEL_SUITE, OPS_BUILTIN_RUBRIC, OPS_SUITE, TILLER_BUILTIN_RUBRIC, TILLER_SUITE, suiteByKey, suiteOr } from "./suites.js";
 
 export const BUILTIN_ISSUE_TYPES = KEEL_SUITE.issueTypes;
 const METRIC_KEYS = KEEL_SUITE.metrics;
@@ -68,6 +68,13 @@ export const BUILTIN_RUBRIC: Rubric = {
 
 type RubricDraft = { name: string; suite: SuiteKey; severity: Record<string, Severity>; dimensions: RubricDimension[] };
 
+/** 每个场景自己的兜底口径：库里被清空时也不能让 ops 拿 keel 的三维去打分。 */
+const BUILTIN_BY_SUITE: Record<string, Rubric> = {
+  [DEFAULT_SUITE]: BUILTIN_RUBRIC,
+  [TILLER_SUITE.key]: TILLER_BUILTIN_RUBRIC,
+  [OPS_SUITE.key]: OPS_BUILTIN_RUBRIC,
+};
+
 function toRow(rubric: Rubric) {
   return {
     id: rubric.id,
@@ -100,6 +107,7 @@ export function ensureRubrics(db: DatabaseSync) {
   db.exec(`CREATE INDEX IF NOT EXISTS rubrics_suite_version ON rubrics (suite, version DESC)`);
   seedRubric(db, BUILTIN_RUBRIC);
   seedRubric(db, TILLER_BUILTIN_RUBRIC);
+  seedRubric(db, OPS_BUILTIN_RUBRIC);
 }
 
 function seedRubric(db: DatabaseSync, seed: Rubric) {
@@ -133,7 +141,7 @@ export function rubricById(db: DatabaseSync, id: string, suite?: SuiteKey): Rubr
 }
 
 export function activeRubric(db: DatabaseSync, suite: SuiteKey = DEFAULT_SUITE): Rubric {
-  return listRubrics(db, suite)[0] ?? (suite === TILLER_SUITE.key ? TILLER_BUILTIN_RUBRIC : BUILTIN_RUBRIC);
+  return listRubrics(db, suite)[0] ?? BUILTIN_BY_SUITE[suite] ?? BUILTIN_RUBRIC;
 }
 
 export function summarize(rubric: Rubric): RubricSummary {

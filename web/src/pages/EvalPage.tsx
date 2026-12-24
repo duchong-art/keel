@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { CaseHit, EvalBatch, EvalResult, Rubric, Scores } from "../../../src/shared/types";
 import { exportCsvUrl, getEvals, getRubrics, runEvals, saveGold, saveOverride, saveVote, searchCases, type TicketCard } from "../api";
 import { localStamp, metricLabels } from "../labels";
-import { useSuiteLedger } from "../suite";
+import { runSourceOf, useSuiteLedger } from "../suite";
 import { Marked } from "../mark";
 
 export function EvalPage() {
@@ -160,16 +160,16 @@ export function EvalPage() {
               导出 CSV
             </a>
           )}
-          <button className="primary" onClick={rerun} disabled={busy || !own} title={own ? "" : "外部场景的跑测在调用方，这里只读账本"}>
-            {busy ? "跑测中" : own ? "再跑一轮" : "跑测在调用方"}
+          <button className="primary" onClick={rerun} disabled={busy || !own} title={own ? "" : `该场景的跑测在${runSourceOf(spec)}，这里只读账本`}>
+            {busy ? "跑测中" : own ? "再跑一轮" : `跑测在${runSourceOf(spec)}`}
           </button>
         </div>
       </header>
       {error && <p className="banner">{error}</p>}
       {!own && (
         <p className="hint">
-          这批结果由 {spec?.label ?? key} 提交：跑测在调用方那边，它把每个用例的轨迹指标推过来，按 {batch?.rubric?.name ?? "该场景 rubric"} 逐维评级记账。
-          改分、金标、裁决都记在 Keel 这一侧，调用方只缓存批次不改口径。
+          这批结果来自 {spec?.label ?? key}：跑测在{runSourceOf(spec)}，那一侧把每个用例的轨迹指标推过来，按 {batch?.rubric?.name ?? "该场景 rubric"} 逐维评级记账。
+          改分、金标、裁决都记在 Keel 这一侧，提交方只缓存批次不改口径。
         </p>
       )}
       <div className="eval-grid">

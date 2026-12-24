@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Issue, ProfileId, Rubric, RubricMetrics, Scores, SuiteKey } from "../shared/types.js";
+import type { Issue, OpsTurn, ProfileId, Rubric, RubricMetrics, Scores, SuiteKey } from "../shared/types.js";
 import { caseTitles, createBatch, db, latestBatch, saveEvalResult, saveVote } from "./db.js";
 import { activeRubric, evaluate, listRubrics, rescoreBatch, rubricById, saveRubric, summarize } from "./rubric.js";
 import { calibrate, deleteGold, listGold, upsertGold, validateGold } from "./gold.js";
@@ -41,6 +41,7 @@ export function coreStatus() {
     suites: listSuites().map((suite) => ({
       key: suite.key,
       label: suite.label,
+      inRepo: suite.inRepo === true,
       profiles: suite.profiles,
       metrics: suite.metrics,
       issueTypes: suite.issueTypes,
@@ -84,6 +85,27 @@ export function scoreIngest(rubric: Rubric, results: IngestResult[]) {
 export function toStoredMetrics(item: IngestResult): RubricMetrics {
   const metrics = item.metrics as RubricMetrics;
   return { ...metrics, finalIssues: item.issues ?? metrics.finalIssues ?? [] };
+}
+
+/**
+ * 运维对话的一轮 → ingest 入参。分片数只有 chat 层落账的 turn.metrics 里才有，
+ * 送编排返回的 result.metrics 会让 chunks 恒为 0，归因里"分片与终稿对不上"就会天天误报。
+ */
+export function opsTurnToIngest(
+  turn: OpsTurn,
+  opts: { profile: ProfileId; caseId?: string; requiredTools?: string[] },
+): IngestResult {
+  return {
+    caseId: opts.caseId || turn.messageId,
+    title: turn.question || turn.messageId,
+    profile: opts.profile,
+    model: turn.model,
+    reply: turn.reply,
+    draft: turn.draft,
+    metrics: turn.metrics,
+    issues: turn.metrics.finalIssues,
+    requiredTools: opts.requiredTools ?? [],
+  };
 }
 
 export function ingestBatch(input: IngestReq) {

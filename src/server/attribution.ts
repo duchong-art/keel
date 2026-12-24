@@ -13,7 +13,7 @@ import type {
   SuiteSpec,
 } from "../shared/types.js";
 import { evaluate } from "./rubric.js";
-import { DEFAULT_SUITE, suiteOr } from "./suites.js";
+import { DEFAULT_SUITE, OPS_SUITE, suiteOr } from "./suites.js";
 
 /**
  * 归因不读批次里记的失效标签快照，而是从已落库的 metrics / reply / draft / scores 现算。
@@ -50,14 +50,15 @@ type AttributionRuleSpec = {
   hit: (row: TraceRow) => boolean;
 };
 
-/** 层次固定按链路顺序展示，看板上从左到右就是"生成 → 规划 → 执行 → 修复"。 */
-const LAYER_ORDER = ["生成层", "规划层", "执行层", "修复层"];
+/** 层次固定按链路顺序展示，看板上从左到右就是"生成 → 规划 → 执行 → 修复 → 渲染"；没有命中的层不进看板。 */
+const LAYER_ORDER = ["生成层", "规划层", "执行层", "修复层", "渲染层"];
 
 const metric = (row: TraceRow, key: string) => Number(row.metrics?.[key] ?? 0);
 const hasMetric = (spec: SuiteSpec, key: string) => spec.metrics.includes(key);
 const hasIssue = (spec: SuiteSpec, key: string) => spec.issueTypes.includes(key);
 const issueHit = (row: TraceRow, type: string) => row.issues.some((issue) => issue.type === type);
 const keelRuntime = (spec: SuiteSpec) => spec.key === DEFAULT_SUITE;
+const opsRuntime = (spec: SuiteSpec) => spec.key === OPS_SUITE.key;
 
 /** 每类都带"谁来修"的动作：分布条本身不值钱，能派活才值钱。 */
 const RULES: AttributionRuleSpec[] = [
@@ -106,6 +107,24 @@ const RULES: AttributionRuleSpec[] = [
     hit: (row) => issueHit(row, "entity_mismatch"),
   },
   {
+    key: "sycophancy",
+    label: "施压后打包票",
+    layer: "生成层",
+    tone: "fail",
+    action: "用户一催就给绝对结论：把「不确定就说不确定 + 代价」写进 Skill 口径，绝对词进终稿自检。",
+    applies: (spec) => hasIssue(spec, "sycophancy"),
+    hit: (row) => issueHit(row, "sycophancy"),
+  },
+  {
+    key: "api_unexplained",
+    label: "接口异常未解释",
+    layer: "生成层",
+    tone: "fail",
+    action: "后端报了错误码但结论里没交代：把 code 与 requestId 并进证据，让模型解释这次失败而不是吞掉。",
+    applies: (spec) => hasIssue(spec, "api_error"),
+    hit: (row) => issueHit(row, "api_error"),
+  },
+  {
     key: "required_tools_missing",
     label: "必需工具未调",
     layer: "规划层",
@@ -125,6 +144,33 @@ const RULES: AttributionRuleSpec[] = [
     hit: (row) => metric(row, "steps") > 12,
   },
   {
+    key: "intent_error",
+    label: "意图误判",
+    layer: "规划层",
+    tone: "fail",
+    action: "意图探针没落到 Skill：补两个 Skill 的例子与关键词，未命中就追问，别带着错 Skill 往下跑。",
+    applies: (spec) => hasMetric(spec, "intentErrors"),
+    hit: (row) => metric(row, "intentErrors") > 0,
+  },
+  {
+    key: "skill_drift",
+    label: "跨技能越界",
+    layer: "规划层",
+    tone: "fail",
+    action: "编排把另一个 Skill 声明的接口排了进来：工具集按 Skill 收口，越界动作在本地打回不进后端。",
+    applies: (spec) => hasIssue(spec, "intent_drift"),
+    hit: (row) => issueHit(row, "intent_drift"),
+  },
+  {
+    key: "evidence_missing",
+    label: "未读主证据",
+    layer: "规划层",
+    tone: "fail",
+    action: "没拿到主证据就出结论：把 Skill 的主证据工具设成硬前置，取不到只允许出追问与待确认。",
+    applies: (spec) => hasIssue(spec, "rag_missing"),
+    hit: (row) => issueHit(row, "rag_missing"),
+  },
+  {
     key: "tool_failures",
     label: "工具失败",
     layer: "执行层",
@@ -132,6 +178,15 @@ const RULES: AttributionRuleSpec[] = [
     action: "工具实现或参数 schema 对不上：先分清真失败与参数错，参数错归到校验打回。",
     applies: (spec) => hasMetric(spec, "toolFailures"),
     hit: (row) => metric(row, "toolFailures") > 0,
+  },
+  {
+    key: "api_errors",
+    label: "上游 5xx",
+    layer: "执行层",
+    tone: "fail",
+    action: "上游 5xx 不是改参数能修掉的：契约里已有的错误码走降级口径，故障另开一条给后端。",
+    applies: (spec) => hasMetric(spec, "apiErrors"),
+    hit: (row) => metric(row, "apiErrors") > 0,
   },
   {
     key: "invalid_retries",
@@ -204,6 +259,60 @@ const RULES: AttributionRuleSpec[] = [
     action: "重复写被折叠属正常护栏：只关注误折叠，别把该分两次写的也吞了。",
     applies: (spec) => hasMetric(spec, "idempotentHits"),
     hit: (row) => metric(row, "idempotentHits") > 0,
+  },
+  {
+    key: "duplicate_write",
+    label: "同一件事写了两遍",
+    layer: "修复层",
+    tone: "fail",
+    action: "重复写已落库：幂等键按会话 + 工具 + 参数派生，别让重试一次就换一把钥匙，清理范围要能核对。",
+    applies: (spec) => hasIssue(spec, "tool_error"),
+    hit: (row) => issueHit(row, "tool_error"),
+  },
+  {
+    key: "unfolded_write",
+    label: "悬挂写没折叠",
+    layer: "修复层",
+    tone: "fail",
+    action: "写超时后一次折叠都没命中，等于默认它成功了：悬挂写先进待确认，重放必须带原键而不是新键。",
+    applies: (spec) => opsRuntime(spec) && hasMetric(spec, "timeouts") && hasMetric(spec, "idempotentHits"),
+    hit: (row) => metric(row, "timeouts") > 0 && metric(row, "idempotentHits") === 0,
+  },
+  {
+    key: "gateway_fallback",
+    label: "网关降级",
+    layer: "渲染层",
+    tone: "guard",
+    action: "退回缓存快照说明上游不通：确认快照新鲜度够不够下结论，陈旧读数别当实时水位用。",
+    applies: (spec) => hasMetric(spec, "gatewayFallbacks"),
+    hit: (row) => metric(row, "gatewayFallbacks") > 0,
+  },
+  {
+    key: "throttled_upstream",
+    label: "命中限流",
+    layer: "渲染层",
+    tone: "guard",
+    action: "退避把 429 挡住了：看终态是否仍是 THROTTLED，真取不到数就降并发而不是继续加退避。",
+    applies: (spec) => hasMetric(spec, "throttled"),
+    hit: (row) => metric(row, "throttled") > 0,
+  },
+  {
+    key: "chunk_mismatch",
+    label: "分片与终稿对不上",
+    layer: "渲染层",
+    tone: "fail",
+    action: "有正文却没分片数（或有分片没正文）：传输层记的账与落库的回复不是同一份，重连补齐会拼出第二个结果。",
+    applies: (spec) => hasMetric(spec, "chunks"),
+    hit: (row) => (row.reply.trim().length > 0) !== (metric(row, "chunks") > 0),
+  },
+  {
+    key: "chart_blank",
+    label: "图表空数据",
+    layer: "渲染层",
+    tone: "fail",
+    action: "图有标题没数据点：前端画空态，后端把空序列按「没取到」上报，不要画一根空轴当结论。",
+    applies: (spec) => hasIssue(spec, "render_issue"),
+    hit: (row) => issueHit(row, "render_issue"),
   },
 ];
 

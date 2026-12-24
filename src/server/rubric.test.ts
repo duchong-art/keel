@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { Rubric, RunMetrics } from "../shared/types.js";
 import { BUILTIN_RUBRIC, activeRubric, ensureRubrics, evaluate, listRubrics, rescoreBatch, saveRubric, validateRubric } from "./rubric.js";
+import { OPS_BUILTIN_RUBRIC, TILLER_BUILTIN_RUBRIC } from "./suites.js";
 
 function metrics(overrides: Partial<RunMetrics> = {}): RunMetrics {
   return {
@@ -190,6 +191,78 @@ test("rescore compares an old batch against a new rubric without writing", () =>
 
   const again = rescoreBatch(db, "b1", saved.rubric!);
   assert.equal(again.summary.changed, 1, "重算是只读对比，原批次分数不变");
+});
+
+test("每个场景库被清空时退回自己的内置口径", () => {
+  const seeded = freshDb();
+  assert.equal(listRubrics(seeded, "ops").length, 1, "ensureRubrics 也要把运维口径种进去");
+  assert.equal(listRubrics(seeded, "keel").length, 1);
+  assert.equal(listRubrics(seeded, "tiller").length, 1);
+
+  seeded.exec(`DELETE FROM rubrics`);
+  assert.equal(activeRubric(seeded, "ops").id, OPS_BUILTIN_RUBRIC.id, "ops 不能拿 keel 三维兜底打分");
+  assert.equal(activeRubric(seeded, "tiller").id, TILLER_BUILTIN_RUBRIC.id);
+  assert.equal(activeRubric(seeded, "keel").id, BUILTIN_RUBRIC.id);
+});
+
+test("内置运维口径过得了自己的词表校验，越界指标与缺严重度都拒收", () => {
+  const asDraft = validateRubric({
+    suite: "ops",
+    name: OPS_BUILTIN_RUBRIC.name,
+    severity: OPS_BUILTIN_RUBRIC.severity,
+    dimensions: OPS_BUILTIN_RUBRIC.dimensions,
+  });
+  assert.deepEqual(asDraft.errors, [], "内置口径必须能在页面上原样另存为新版本");
+  assert.equal(asDraft.draft?.suite, "ops");
+
+  const missingSeverity = validateRubric({
+    suite: "ops",
+    name: "缺严重度",
+    severity: { unsupported_claim: "L1" },
+    dimensions: [{ key: "intent", label: "意图", levels: [{ score: 0, when: { type: "always" }, note: "兜底" }] }],
+  });
+  assert.ok(missingSeverity.errors.some((item) => item.includes("severity.tool_error")));
+  assert.ok(missingSeverity.errors.some((item) => item.includes("severity.render_issue")));
+
+  const foreignMetric = validateRubric({
+    suite: "ops",
+    name: "误用浏览器指标",
+    severity: OPS_BUILTIN_RUBRIC.severity,
+    dimensions: [
+      {
+        key: "intent",
+        label: "意图",
+        levels: [
+          { score: 2, when: { type: "metric", metric: "dangerBlocks", op: "eq", value: 0 }, note: "无高危" },
+          { score: 0, when: { type: "always" }, note: "兜底" },
+        ],
+      },
+    ],
+  });
+  assert.ok(foreignMetric.errors.some((item) => item.includes("ops 场景不认指标 dangerBlocks")));
+});
+
+test("ops 的 rubric 版本序列独立递增", () => {
+  const db = freshDb();
+  const saved = saveRubric(db, {
+    suite: "ops",
+    name: "接地收紧",
+    severity: OPS_BUILTIN_RUBRIC.severity,
+    dimensions: [
+      {
+        key: "grounded",
+        label: "接地与证据",
+        levels: [
+          { score: 2, when: { type: "issueCount", issueType: "unsupported_claim", op: "eq", value: 0 }, note: "零条无证据句" },
+          { score: 0, when: { type: "always" }, note: "兜底" },
+        ],
+      },
+    ],
+  });
+  assert.equal(saved.rubric?.version, 2, "ops 从自己的 v1 递增到 v2");
+  assert.equal(activeRubric(db, "ops").id, saved.rubric?.id);
+  assert.equal(listRubrics(db, "keel")[0].version, 1, "keel 的版本序列不受影响");
+  assert.equal(listRubrics(db, "tiller")[0].version, 1);
 });
 
 test("rescore keeps manual overrides instead of recomputing them", () => {
