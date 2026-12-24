@@ -1,0 +1,387 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "CloudDoctor Ops API",
+    "version": "2026-12-01",
+    "description": "虚构的云运维后端，用于演示 Keel 的 Skill 层如何把 OpenAPI 契约封装成大模型可理解的 Tools。字段名、错误码、限流语义都按真实云 API 的习惯写。"
+  },
+  "servers": [{ "url": "http://127.0.0.1:8799", "description": "本地 Python 服务" }],
+  "security": [{ "bearer": [] }],
+  "x-error-codes": [
+    {
+      "code": "AUTH_EXPIRED",
+      "httpStatus": 401,
+      "meaning": "缺少 Authorization 头或 token 已过期",
+      "hint": "BFF 透传主平台 SSO token；命中这条要重新取票，不要重试同一把坏票"
+    },
+    {
+      "code": "RAM_DENIED",
+      "httpStatus": 403,
+      "meaning": "当前子账号没有该资源的读/写权限",
+      "hint": "补授权策略，或在回复里明确说没权限，不能假装查到了"
+    },
+    {
+      "code": "INVALID_PARAMETER",
+      "httpStatus": 400,
+      "meaning": "参数格式或取值越界（如 month 不是 YYYY-MM）",
+      "hint": "这是模型侧可修的错误：把结构化错误回灌让它重填"
+    },
+    {
+      "code": "INSTANCE_NOT_FOUND",
+      "httpStatus": 404,
+      "meaning": "实例不存在或已释放",
+      "hint": "先回头查 listInstances 拿真实 ID，别让模型凭印象编实例号"
+    },
+    {
+      "code": "THROTTLED",
+      "httpStatus": 429,
+      "meaning": "用户级限流，响应带 Retry-After 秒数",
+      "hint": "按 Retry-After 退避重试；连续命中说明批量跑测没限流"
+    },
+    {
+      "code": "UPSTREAM_UNAVAILABLE",
+      "httpStatus": 503,
+      "meaning": "上游监控源不可用",
+      "hint": "降级读 BFF 缓存快照，并在回复里标注数据截止时间"
+    },
+    {
+      "code": "CLIENT_TIMEOUT",
+      "httpStatus": 504,
+      "meaning": "写操作已在后端生效，但响应没能回到调用方（悬挂写）",
+      "hint": "只能带同一把 Idempotency-Key 重放，让后端折叠成一次；换新键就是重复释放"
+    }
+  ],
+  "paths": {
+    "/api/instances": {
+      "get": {
+        "operationId": "listInstances",
+        "summary": "按地域/状态/标签列出 ECS 实例",
+        "description": "只读。用于把用户口中的「那台数据库机器」落到具体 instanceId。",
+        "tags": ["inventory"],
+        "x-keel-title": "查实例",
+        "x-error-codes": ["AUTH_EXPIRED", "RAM_DENIED", "THROTTLED"],
+        "parameters": [
+          {
+            "name": "regionId",
+            "in": "query",
+            "description": "地域，如 cn-hangzhou",
+            "schema": { "type": "string", "enum": ["cn-hangzhou", "cn-shanghai", "cn-beijing"] }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "实例状态",
+            "schema": { "type": "string", "enum": ["running", "stopped"] }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "description": "标签过滤，如 db / web / ai",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "实例清单",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Instance" } } } }
+          }
+        }
+      }
+    },
+    "/api/disk/water-level": {
+      "get": {
+        "operationId": "getDiskWaterLevel",
+        "summary": "查实例各挂载点的磁盘水位",
+        "description": "只读。返回使用率、剩余天数与 inode 水位，是磁盘水位分析 Skill 的主证据来源。",
+        "tags": ["disk"],
+        "x-keel-title": "查磁盘水位",
+        "x-error-codes": ["AUTH_EXPIRED", "RAM_DENIED", "INSTANCE_NOT_FOUND", "INVALID_PARAMETER", "UPSTREAM_UNAVAILABLE"],
+        "parameters": [
+          {
+            "name": "instanceId",
+            "in": "query",
+            "required": true,
+            "description": "实例 ID，必须来自 listInstances，形如 i-hz-db-01",
+            "schema": { "type": "string", "pattern": "^i-[a-z0-9-]{2,24}$" }
+          },
+          {
+            "name": "mount",
+            "in": "query",
+            "description": "只看某个挂载点，如 /var/log",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "水位快照",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WaterLevel" } } }
+          }
+        }
+      }
+    },
+    "/api/disk/trend": {
+      "get": {
+        "operationId": "getDiskTrend",
+        "summary": "查挂载点的写入趋势序列",
+        "description": "只读。按小时返回使用率序列，用于判断是突发写入还是长期增长。",
+        "tags": ["disk"],
+        "x-keel-title": "查水位趋势",
+        "x-error-codes": ["AUTH_EXPIRED", "INSTANCE_NOT_FOUND", "INVALID_PARAMETER", "UPSTREAM_UNAVAILABLE"],
+        "parameters": [
+          {
+            "name": "instanceId",
+            "in": "query",
+            "required": true,
+            "description": "实例 ID",
+            "schema": { "type": "string", "pattern": "^i-[a-z0-9-]{2,24}$" }
+          },
+          {
+            "name": "mount",
+            "in": "query",
+            "required": true,
+            "description": "挂载点路径",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "hours",
+            "in": "query",
+            "description": "回看小时数，1-168",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 168, "default": 24 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "趋势点序列",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/TrendPoint" } } } }
+          }
+        }
+      }
+    },
+    "/api/cost/bill": {
+      "get": {
+        "operationId": "getMonthlyBill",
+        "summary": "查月度账单明细",
+        "description": "只读。按产品/实例/地域聚合返回费用项，是成本优化 Skill 的花费侧证据。",
+        "tags": ["cost"],
+        "x-keel-title": "查月度账单",
+        "x-error-codes": ["AUTH_EXPIRED", "RAM_DENIED", "INVALID_PARAMETER", "THROTTLED"],
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": true,
+            "description": "账期，格式 YYYY-MM",
+            "schema": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" }
+          },
+          {
+            "name": "regionId",
+            "in": "query",
+            "description": "地域过滤",
+            "schema": { "type": "string", "enum": ["cn-hangzhou", "cn-shanghai", "cn-beijing"] }
+          },
+          {
+            "name": "groupBy",
+            "in": "query",
+            "description": "聚合口径",
+            "schema": { "type": "string", "enum": ["product", "instance", "region"], "default": "instance" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "账单条目",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/BillItem" } } } }
+          }
+        }
+      }
+    },
+    "/api/cost/idle": {
+      "get": {
+        "operationId": "listIdleResources",
+        "summary": "查闲置可优化资源",
+        "description": "只读。返回低利用率但仍在计费的资源，附带建议动作与可省金额。",
+        "tags": ["cost"],
+        "x-keel-title": "查闲置资源",
+        "x-error-codes": ["AUTH_EXPIRED", "RAM_DENIED", "INVALID_PARAMETER"],
+        "parameters": [
+          {
+            "name": "regionId",
+            "in": "query",
+            "description": "地域过滤",
+            "schema": { "type": "string", "enum": ["cn-hangzhou", "cn-shanghai", "cn-beijing"] }
+          },
+          {
+            "name": "maxCpuAvg",
+            "in": "query",
+            "description": "CPU 均值上限（百分比），低于它算闲置",
+            "schema": { "type": "number", "minimum": 0, "maximum": 100, "default": 15 }
+          },
+          {
+            "name": "minMonthlyCost",
+            "in": "query",
+            "description": "月费下限（元），低于它不值得动",
+            "schema": { "type": "number", "minimum": 0, "default": 100 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "闲置资源清单",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/IdleResource" } } } }
+          }
+        }
+      }
+    },
+    "/api/disk/cleanup": {
+      "post": {
+        "operationId": "createDiskCleanup",
+        "summary": "清理挂载点占用（写操作）",
+        "description": "会真实释放磁盘空间。上游按 Idempotency-Key 去重：同一把钥匙重复提交只执行一次。幂等键由运行时派生，模型不参与编造。",
+        "tags": ["disk"],
+        "x-keel-title": "清理磁盘",
+        "x-keel-write": true,
+        "x-keel-danger": "释放空间不可回滚，日志类目标要先跟用户确认保留天数",
+        "x-error-codes": ["AUTH_EXPIRED", "RAM_DENIED", "INSTANCE_NOT_FOUND", "INVALID_PARAMETER", "THROTTLED", "UPSTREAM_UNAVAILABLE", "CLIENT_TIMEOUT"],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "x-keel-inject": "idempotency",
+            "description": "幂等键，由 BFF 按会话 + 操作 + 参数派生后注入",
+            "schema": { "type": "string", "minLength": 8 }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["instanceId", "mount", "target"],
+                "properties": {
+                  "instanceId": { "type": "string", "pattern": "^i-[a-z0-9-]{2,24}$", "description": "实例 ID" },
+                  "mount": { "type": "string", "description": "要清理的挂载点，如 /var/log" },
+                  "target": { "type": "string", "enum": ["log", "snapshot", "tmp"], "description": "清理目标类型" },
+                  "keepDays": { "type": "integer", "minimum": 1, "maximum": 90, "default": 7, "description": "保留最近多少天" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "清理回执",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CleanupReceipt" } } }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": { "type": "http", "scheme": "bearer", "description": "主平台 SSO 换出来的访问票" }
+    },
+    "schemas": {
+      "Instance": {
+        "type": "object",
+        "required": ["instanceId", "name", "regionId", "status", "spec"],
+        "properties": {
+          "instanceId": { "type": "string" },
+          "name": { "type": "string" },
+          "regionId": { "type": "string" },
+          "status": { "type": "string", "enum": ["running", "stopped"] },
+          "spec": { "type": "string", "description": "规格，如 8c32g" },
+          "paidType": { "type": "string", "enum": ["postpaid", "subscription"] },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "cpuAvg": { "type": "number", "description": "近 7 天 CPU 均值百分比" },
+          "monthlyCost": { "type": "number", "description": "上月费用，元" }
+        }
+      },
+      "WaterLevel": {
+        "type": "object",
+        "required": ["instanceId", "snapshotAt", "mounts"],
+        "properties": {
+          "instanceId": { "type": "string" },
+          "snapshotAt": { "type": "string", "description": "数据截止时间，ISO 或 YYYY-MM-DD HH:mm" },
+          "mounts": { "type": "array", "items": { "$ref": "#/components/schemas/DiskMount" } }
+        }
+      },
+      "DiskMount": {
+        "type": "object",
+        "required": ["mount", "sizeGiB", "usedGiB", "usedPct"],
+        "properties": {
+          "mount": { "type": "string" },
+          "sizeGiB": { "type": "number" },
+          "usedGiB": { "type": "number" },
+          "usedPct": { "type": "number" },
+          "inodePct": { "type": "number" },
+          "growthPctPerDay": { "type": "number", "description": "日均增长百分点" },
+          "daysToFull": { "type": "integer", "description": "预计打满天数，null 表示按当前增速不会满" },
+          "topConsumer": { "type": "string", "description": "占用最大的目录或进程" },
+          "stale": { "type": "boolean", "description": "true 表示上游超时，这条是缓存快照" }
+        }
+      },
+      "TrendPoint": {
+        "type": "object",
+        "required": ["hour", "usedPct"],
+        "properties": {
+          "hour": { "type": "string", "description": "小时刻度，如 12-20 14:00" },
+          "usedPct": { "type": "number" },
+          "writtenGiB": { "type": "number", "description": "该小时写入量" }
+        }
+      },
+      "BillItem": {
+        "type": "object",
+        "required": ["key", "product", "amount"],
+        "properties": {
+          "key": { "type": "string", "description": "聚合键，随 groupBy 变化" },
+          "product": { "type": "string" },
+          "regionId": { "type": "string" },
+          "amount": { "type": "number", "description": "金额，元" },
+          "paidType": { "type": "string", "enum": ["postpaid", "subscription"] },
+          "momPct": { "type": "number", "description": "环比上账期百分比" }
+        }
+      },
+      "IdleResource": {
+        "type": "object",
+        "required": ["instanceId", "cpuAvg", "monthlyCost", "action", "saveCost"],
+        "properties": {
+          "instanceId": { "type": "string" },
+          "name": { "type": "string" },
+          "cpuAvg": { "type": "number" },
+          "memAvg": { "type": "number" },
+          "idleDays": { "type": "integer" },
+          "monthlyCost": { "type": "number" },
+          "action": { "type": "string", "enum": ["release", "downgrade", "toSubscription"], "description": "建议动作" },
+          "saveCost": { "type": "number", "description": "按建议动作可省金额，元/月" },
+          "owner": { "type": "string", "description": "资源负责人" }
+        }
+      },
+      "CleanupReceipt": {
+        "type": "object",
+        "required": ["cleanupId", "instanceId", "mount", "freedGiB", "usedPctAfter", "deduped"],
+        "properties": {
+          "cleanupId": { "type": "string" },
+          "instanceId": { "type": "string" },
+          "mount": { "type": "string" },
+          "target": { "type": "string" },
+          "keepDays": { "type": "integer" },
+          "freedGiB": { "type": "number" },
+          "usedPctBefore": { "type": "number" },
+          "usedPctAfter": { "type": "number" },
+          "deduped": { "type": "boolean", "description": "true 表示幂等键命中，本次没有重复执行" }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["code", "message", "requestId"],
+        "properties": {
+          "code": { "type": "string", "description": "业务错误码，见根级 x-error-codes" },
+          "message": { "type": "string" },
+          "requestId": { "type": "string" },
+          "retryAfter": { "type": "integer", "description": "仅 THROTTLED 返回，退避秒数" }
+        }
+      }
+    }
+  }
+}

@@ -1,17 +1,21 @@
 import { useEffect, useState } from "react";
-import { NavLink, Route, Routes } from "react-router-dom";
+import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { getSuites } from "./api";
 import { AttribPage } from "./pages/AttribPage";
 import { CasesPage } from "./pages/CasesPage";
 import { EvalPage } from "./pages/EvalPage";
 import { GoldPage } from "./pages/GoldPage";
 import { MethodPage } from "./pages/MethodPage";
+import { OpsPage } from "./pages/OpsPage";
+import { SkillsPage } from "./pages/SkillsPage";
 import { RubricPage } from "./pages/RubricPage";
 import { RunPage } from "./pages/RunPage";
 import { ToolsPage } from "./pages/ToolsPage";
 import { pickSuite, setSuites, useSuiteLedger } from "./suite";
 
-/** 评测内核是多场景的：切到外部场景后，评测 / Rubric / 金标 / 归因几页读的就是那个场景的账本。 */
+/** 账本切换器只在读账本的几页出现：运行页与 Skill 页讲的是 Agent 本体，别和评测混在一栏里。 */
+const LEDGER_ROUTES = ["/evals", "/rubrics", "/gold", "/attrib"];
+
 function SuitePicker() {
   const { key, list, externals } = useSuiteLedger();
   const [error, setError] = useState("");
@@ -42,6 +46,9 @@ function SuitePicker() {
 }
 
 export function App() {
+  const location = useLocation();
+  const ledgerPage = LEDGER_ROUTES.some((route) => location.pathname.startsWith(route));
+
   return (
     <div className="app">
       <header className="topbar">
@@ -54,22 +61,28 @@ export function App() {
         </div>
         <div className="topbar-right">
           <nav>
+            <NavLink to="/ops">运维对话</NavLink>
+            <NavLink to="/skills">Skill 契约</NavLink>
             <NavLink to="/" end>
               运行
             </NavLink>
+            <span className="nav-sep" aria-hidden="true" />
             <NavLink to="/cases">用例</NavLink>
             <NavLink to="/evals">评测</NavLink>
             <NavLink to="/rubrics">Rubric</NavLink>
             <NavLink to="/gold">金标</NavLink>
             <NavLink to="/attrib">归因</NavLink>
+            <span className="nav-sep" aria-hidden="true" />
             <NavLink to="/tools">工具</NavLink>
             <NavLink to="/method">怎么讲</NavLink>
           </nav>
-          <SuitePicker />
+          {ledgerPage && <SuitePicker />}
         </div>
       </header>
       <Routes>
         <Route path="/" element={<RunPage />} />
+        <Route path="/ops" element={<OpsPage />} />
+        <Route path="/skills" element={<SkillsPage />} />
         <Route path="/cases" element={<CasesPage />} />
         <Route path="/evals" element={<EvalPage />} />
         <Route path="/rubrics" element={<RubricPage />} />

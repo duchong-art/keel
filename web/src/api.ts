@@ -61,7 +61,7 @@ export async function getSuites() {
   const response = await fetch("/api/eval-core/status");
   if (!response.ok) throw new Error(await readError(response));
   const body = (await response.json()) as {
-    suites: { key: string; label: string; profiles: string[]; metrics: string[]; issueTypes: string[]; rubrics: number }[];
+    suites: { key: string; label: string; inRepo?: boolean; profiles: string[]; metrics: string[]; issueTypes: string[]; rubrics: number }[];
   };
   return body.suites;
 }
@@ -284,3 +284,106 @@ export function issuesFrom(events: TraceEvent[], type: "draft" | "reply" | "revi
   const payload = event?.payload as { issues?: { span: string; label: string; type: string }[]; text?: string } | undefined;
   return { event, issues: payload?.issues ?? [], text: payload?.text ?? event?.detail ?? "" };
 }
+
+/* ---------- 运维对话场景 ---------- */
+
+import type {
+  ChatChannel,
+  ChatEventKind,
+  OpsAggregate,
+  OpsChart,
+  OpsMetrics,
+  OpsSession,
+  OpsSpecView,
+  OpsStatus,
+  OpsTransport,
+  OpsTurn,
+  RepairLevel,
+  SkillView,
+  TraceLevel,
+} from "../../src/shared/types";
+
+export type OpsProfileId = "guarded" | "raw" | "live";
+
+export type OpsSkillsView = {
+  skills: SkillView[];
+  profiles: { id: OpsProfileId; label: string; hint: string }[];
+  channels: { id: ChatChannel; label: string; note: string }[];
+  status: OpsStatus;
+  gateway: { configured: boolean; note?: string; state?: string; hits?: number; misses?: number };
+};
+
+export type OpsCallRow = {
+  operationId: string;
+  ok: boolean;
+  code: string;
+  via: OpsTransport;
+  stale: boolean;
+  ms: number;
+  requestId: string;
+  at: string;
+};
+
+export type StreamFrame = {
+  seq: number;
+  turnId: string;
+  kind: ChatEventKind;
+  title?: string;
+  detail?: string;
+  level?: TraceLevel;
+  stage?: RepairLevel;
+  payload?: unknown;
+  chunk?: { index: number; count: number; text: string; total: number };
+  at: string;
+};
+
+export type ChatTurnResponse = {
+  sessionId: string;
+  turnId: string;
+  turn: OpsTurn;
+  events: OpsTurn["events"];
+  metrics: OpsMetrics;
+  summary: { sessionId: string; title: string; turns: number; seq: number; channels: ChatChannel[]; totals: Record<string, number> } | null;
+};
+
+async function post<T>(url: string, body?: unknown): Promise<T> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body ?? {}),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<T>;
+}
+
+async function get<T>(url: string): Promise<T> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json() as Promise<T>;
+}
+
+export const opsApi = {
+  skills: () => get<OpsSkillsView>("/api/ops/skills"),
+  status: () => get<{ status: OpsStatus; gateway: OpsSkillsView["gateway"] }>("/api/ops/status"),
+  spec: () => get<OpsSpecView>("/api/ops/spec"),
+  log: () => get<{ calls: OpsCallRow[]; writes: { key: string; receipt: Record<string, unknown> }[] }>("/api/ops/log"),
+  probeBackend: () => post<OpsStatus>("/api/ops/probe"),
+  setTransport: (via: OpsTransport) => post<OpsStatus>("/api/ops/transport", { via }),
+  reset: () => post<{ status: OpsStatus; cleared: boolean }>("/api/ops/reset"),
+  aggregate: (instanceId: string, who = "sso") => post<{ health: OpsAggregate; calls: OpsCallRow[] }>("/api/ops/aggregate", { instanceId, who }),
+  intent: (question: string) => post<{ skill: string | null; slots: Record<string, string>; confidence: number; note: string }>("/api/ops/intent", { question }),
+};
+
+export const chatApi = {
+  sessions: () => get<{ sessions: { id: string; title: string; channel: ChatChannel; profile: OpsProfileId; createdAt: string; seq: number; turns: number }[] }>("/api/chat/sessions"),
+  create: (channel: ChatChannel, profile: OpsProfileId, title?: string) => post<{ sessionId: string }>("/api/chat/session", { channel, profile, title }),
+  load: (id: string) => get<{ session: OpsSession; summary: ChatTurnResponse["summary"] }>(`/api/chat/session/${id}`),
+  turn: (input: { sessionId?: string; question: string; channel: ChatChannel; profile: OpsProfileId; who?: string; simulate?: string }) =>
+    post<ChatTurnResponse>("/api/chat/turn", input),
+  reset: (sessionId?: string) => post<{ cleared: string }>("/api/chat/reset", { sessionId }),
+  /** EventSource 只吃 GET，参数全进 query；since 就是这一端的游标。 */
+  streamUrl: (sessionId: string, since: number, chaos: boolean, gap = 70) =>
+    `/api/chat/stream?sessionId=${encodeURIComponent(sessionId)}&since=${since}&chaos=${chaos ? 1 : 0}&gap=${gap}`,
+};
+
+export type { OpsChart };

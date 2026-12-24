@@ -4,6 +4,8 @@ import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { randomUUID } from "node:crypto";
 import type { Profile, Rubric, RunSummary, Ticket } from "../shared/types.js";
+import type { ChatChannel, OpsTransport } from "../shared/types.js";
+import { CHAT_CHANNELS } from "../shared/types.js";
 import { activeCases, ensureCases, importCases, listCases, loadRegistry, removeCase, scriptById, setCaseEnabled } from "./cases.js";
 import { backfillCaseIndex, createBatch, db, hasRuns, latestBatch, latestRun, saveEvalResult, saveRun, saveVote, setScoreOverride } from "./db.js";
 import { scripts } from "./fixtures.js";
@@ -30,6 +32,12 @@ import { searchCases } from "./search.js";
 import { scoreRun } from "./score.js";
 import { resolveEndpoint, settingsView, updateSettings, type Env } from "./settings.js";
 import { listWrites, toolSpecs } from "./tools.js";
+import { OPS_PROFILES, probeIntent, type OpsProfile } from "./agent.js";
+import { aggregateHealth, callLogView, forceTransport, loadOpsContract, localCleanupLog, OPS_TOKENS, opsIndex, opsStatusView, probeOps, resetOpsState } from "./opsclient.js";
+import { skillViews } from "./skills.js";
+import { specView } from "./openapi.js";
+import { CircuitBreaker, gatewaySummary, ReplyCache, type GatewayConfig } from "./gateway.js";
+import { chatSummary, createSession, ensureDemoSession, framesAfter, getSession, listSessions, resetChat, runTurn } from "./chat.js";
 
 const app = new Hono();
 app.use("/api/*", cors());
@@ -410,6 +418,162 @@ app.post("/api/runs", async (c) => {
   });
 });
 
+/* ---------------- 运维 Skill、模型网关与多端对话 ---------------- */
+
+const opsBreaker = new CircuitBreaker(3, 20_000);
+const opsCache = new ReplyCache();
+
+/** 密钥只在服务端进程内存里，这里取到的是 {baseUrl, model, apiKey}，绝不回传前端。 */
+function opsGateway(): GatewayConfig | null {
+  try {
+    return { primary: resolveEndpoint("prod"), timeoutMs: 8000, breaker: opsBreaker, cache: opsCache };
+  } catch {
+    return null;
+  }
+}
+
+function gatewayState() {
+  const config = opsGateway();
+  if (!config) return { configured: false, note: "还没有模型密钥，真实模型剖面会退回剧本模型" };
+  return { configured: true, ...gatewaySummary({ ...config, timeoutMs: config.timeoutMs ?? 8000 }, opsBreaker, opsCache) };
+}
+
+/** UI 只说 sso / readonly，真正的票名在这层翻译，前端永远拿不到票字符串。 */
+function tokenOf(who: string | undefined) {
+  return who === "readonly" ? OPS_TOKENS.readonly : OPS_TOKENS.sso;
+}
+
+app.get("/api/ops/skills", (c) =>
+  c.json({
+    skills: skillViews(),
+    profiles: OPS_PROFILES,
+    channels: CHAT_CHANNELS,
+    status: opsStatusView(),
+    gateway: gatewayState(),
+  }),
+);
+
+app.get("/api/ops/status", (c) => c.json({ status: opsStatusView(), gateway: gatewayState() }));
+
+/** 意图识别单独暴露一个口：页面上要能只看「这句话落到哪个 Skill、抽出哪些槽位」，不必跑完整轮。 */
+app.post("/api/ops/intent", async (c) => {
+  const body = await c.req.json<{ question?: string }>();
+  const question = String(body.question ?? "").trim();
+  if (!question) return c.json({ error: "要一句话" }, 400);
+  return c.json(probeIntent(question));
+});
+
+app.get("/api/ops/spec", (c) => c.json(specView(opsIndex())));
+
+app.get("/api/ops/log", (c) => c.json({ calls: callLogView(), writes: localCleanupLog() }));
+
+app.post("/api/ops/probe", async (c) => c.json(await probeOps()));
+
+app.post("/api/ops/transport", async (c) => {
+  const body = await c.req.json<{ via?: OpsTransport }>();
+  if (body.via !== "http" && body.via !== "local") return c.json({ error: "via 只能是 http 或 local" }, 400);
+  return c.json(forceTransport(body.via));
+});
+
+app.post("/api/ops/reset", (c) => {
+  resetOpsState();
+  loadOpsContract();
+  resetChat();
+  return c.json({ status: opsStatusView(), cleared: true });
+});
+
+app.post("/api/ops/aggregate", async (c) => {
+  const body = await c.req.json<{ instanceId?: string; who?: string }>();
+  const instanceId = String(body.instanceId ?? "").trim();
+  if (!instanceId) return c.json({ error: "要指定实例" }, 400);
+  const health = await aggregateHealth(instanceId, { token: tokenOf(body.who) });
+  return c.json({ health, calls: callLogView().slice(0, 6) });
+});
+
+app.get("/api/chat/sessions", (c) => c.json({ sessions: listSessions() }));
+
+app.post("/api/chat/session", async (c) => {
+  const body = await c.req.json<{ channel?: ChatChannel; profile?: OpsProfile; title?: string }>();
+  const channel = CHAT_CHANNELS.some((item) => item.id === body.channel) ? (body.channel as ChatChannel) : "web";
+  const profile: OpsProfile = body.profile === "live" || body.profile === "raw" ? body.profile : "guarded";
+  return c.json({ sessionId: createSession(channel, profile, body.title) });
+});
+
+app.get("/api/chat/session/:id", (c) => {
+  const session = getSession(c.req.param("id"), true);
+  if (!session) return c.json({ error: "会话不存在" }, 404);
+  return c.json({ session, summary: chatSummary(session.id) });
+});
+
+app.post("/api/chat/turn", async (c) => {
+  const body = await c.req.json<{
+    sessionId?: string;
+    question?: string;
+    channel?: ChatChannel;
+    profile?: OpsProfile;
+    who?: string;
+    simulate?: string;
+    seed?: boolean;
+  }>();
+  const question = String(body.question ?? "").trim();
+  if (!question) return c.json({ error: "问题不能为空" }, 400);
+  const channel = CHAT_CHANNELS.some((item) => item.id === body.channel) ? (body.channel as ChatChannel) : "web";
+  let profile: OpsProfile = body.profile === "live" || body.profile === "raw" ? body.profile : "guarded";
+  const gateway = profile === "live" ? opsGateway() : null;
+  if (profile === "live" && !gateway) profile = "guarded";
+  const sessionId = String(body.sessionId ?? "").trim() || ensureDemoSession(profile);
+
+  const { turnId, turn, result } = await runTurn({
+    sessionId,
+    question,
+    channel,
+    profile,
+    gateway: gateway ?? undefined,
+    ctx: { token: tokenOf(body.who), simulate: body.simulate },
+  });
+  return c.json({
+    sessionId,
+    turnId,
+    turn: { ...turn, events: undefined },
+    events: result.events,
+    // 会话层落账的那份才有 chunks（传输层切片在这里才确定），别把编排中间态丢给前端。
+    metrics: turn.metrics,
+    gateway: profile === "live" ? gatewayState() : undefined,
+    summary: chatSummary(sessionId),
+  });
+});
+
+/**
+ * 会话日志按游标外放成 SSE：since 之前的不再重发，chaos 会故意乱序与重发分片，
+ * 前端因此必须按 seq + chunk.index 复原——这条路由就是「断线重连 + 分片拼接」的现场。
+ */
+app.get("/api/chat/stream", (c) => {
+  const sessionId = c.req.query("sessionId") ?? "";
+  const since = Number(c.req.query("since") ?? "0");
+  const chaos = c.req.query("chaos") === "1";
+  const gap = Math.min(400, Math.max(0, Number(c.req.query("gap") ?? "70")));
+  if (!sessionId || !getSession(sessionId)) return c.json({ error: "会话不存在" }, 404);
+
+  return streamSSE(c, async (stream) => {
+    const frames = framesAfter(sessionId, Number.isFinite(since) ? since : 0, chaos);
+    await stream.writeSSE({ event: "open", data: JSON.stringify({ sessionId, since, chaos, total: frames.length }) });
+    let lastSeq = since;
+    for (const frame of frames) {
+      if (stream.aborted) break;
+      await stream.writeSSE({ id: String(frame.seq), event: frame.kind, data: JSON.stringify(frame) });
+      lastSeq = Math.max(lastSeq, frame.seq);
+      if (gap) await new Promise((resolve) => setTimeout(resolve, gap));
+    }
+    await stream.writeSSE({ event: "done", data: JSON.stringify({ lastSeq, frames: frames.length, chaos }) });
+  });
+});
+
+app.post("/api/chat/reset", async (c) => {
+  const body = await c.req.json<{ sessionId?: string }>().catch(() => ({}) as { sessionId?: string });
+  resetChat(body.sessionId);
+  return c.json({ cleared: body.sessionId ?? "all" });
+});
+
 const EVAL_CONCURRENCY = 4;
 const EVAL_BUCKET_CAPACITY = 4;
 const EVAL_REFILL_PER_SEC = 8;
@@ -513,6 +677,9 @@ ensureRubrics(db);
 ensurePrompts(db);
 ensureGold(db);
 backfillCaseIndex();
+loadOpsContract();
+// 探活要等 2.5s，别挡住启动；页面自己会轮 /api/ops/status 看到最终走的哪条链路。
+void probeOps();
 await seed();
 
 serve({ fetch: app.fetch, port: 8787, hostname: "127.0.0.1" }, () => {

@@ -1,0 +1,211 @@
+{
+  "snapshotAt": "2026-12-24 21:30",
+  "instances": [
+    {
+      "instanceId": "i-hz-db-01",
+      "name": "主库-订单-01",
+      "regionId": "cn-hangzhou",
+      "status": "running",
+      "spec": "8c32g",
+      "paidType": "subscription",
+      "tags": ["db", "prod"],
+      "cpuAvg": 61,
+      "memAvg": 74,
+      "monthlyCost": 2180,
+      "idleDays": 0,
+      "owner": "DBA-戚阳"
+    },
+    {
+      "instanceId": "i-hz-web-02",
+      "name": "门户-web-02",
+      "regionId": "cn-hangzhou",
+      "status": "running",
+      "spec": "4c8g",
+      "paidType": "postpaid",
+      "tags": ["web", "prod"],
+      "cpuAvg": 28,
+      "memAvg": 41,
+      "monthlyCost": 640,
+      "idleDays": 0,
+      "owner": "前端-杜冲"
+    },
+    {
+      "instanceId": "i-hz-log-03",
+      "name": "日志采集-03",
+      "regionId": "cn-hangzhou",
+      "status": "running",
+      "spec": "4c8g",
+      "paidType": "postpaid",
+      "tags": ["log", "prod"],
+      "cpuAvg": 34,
+      "memAvg": 52,
+      "monthlyCost": 590,
+      "idleDays": 0,
+      "owner": "SRE-陈舟"
+    },
+    {
+      "instanceId": "i-sh-app-04",
+      "name": "中台-应用-04",
+      "regionId": "cn-shanghai",
+      "status": "running",
+      "spec": "8c16g",
+      "paidType": "postpaid",
+      "tags": ["app", "prod"],
+      "cpuAvg": 47,
+      "memAvg": 58,
+      "monthlyCost": 1120,
+      "idleDays": 0,
+      "owner": "中台-林夏"
+    },
+    {
+      "instanceId": "i-sh-ci-05",
+      "name": "CI-构建机-05",
+      "regionId": "cn-shanghai",
+      "status": "stopped",
+      "spec": "16c64g",
+      "paidType": "postpaid",
+      "tags": ["ci", "staging"],
+      "cpuAvg": 3,
+      "memAvg": 7,
+      "monthlyCost": 1980,
+      "idleDays": 46,
+      "owner": "效能-周宁",
+      "idleAction": "release",
+      "saveCost": 1980
+    },
+    {
+      "instanceId": "i-sh-gpu-06",
+      "name": "AI-训练-GPU-06",
+      "regionId": "cn-shanghai",
+      "status": "running",
+      "spec": "8c32g+GPU",
+      "paidType": "postpaid",
+      "tags": ["ai", "staging"],
+      "cpuAvg": 9,
+      "memAvg": 22,
+      "monthlyCost": 6400,
+      "idleDays": 12,
+      "owner": "算法-苏晚",
+      "idleAction": "downgrade",
+      "saveCost": 3100
+    },
+    {
+      "instanceId": "i-bj-backup-07",
+      "name": "备份仓-07",
+      "regionId": "cn-beijing",
+      "status": "running",
+      "spec": "4c8g",
+      "paidType": "postpaid",
+      "tags": ["backup"],
+      "cpuAvg": 6,
+      "memAvg": 18,
+      "monthlyCost": 430,
+      "idleDays": 88,
+      "owner": "运维-戚阳",
+      "idleAction": "toSubscription",
+      "saveCost": 150
+    }
+  ],
+  "disks": {
+    "i-hz-db-01": [
+      { "mount": "/data", "sizeGiB": 2000, "usedGiB": 1768, "usedPct": 88.4, "inodePct": 31, "growthPctPerDay": 1.6, "daysToFull": 9, "topConsumer": "/data/mysql/binlog" },
+      { "mount": "/var/log", "sizeGiB": 200, "usedGiB": 143, "usedPct": 71.5, "inodePct": 12, "growthPctPerDay": 2.4, "daysToFull": 12, "topConsumer": "/var/log/mysql-slow.log" },
+      { "mount": "/", "sizeGiB": 100, "usedGiB": 42, "usedPct": 42, "inodePct": 8, "growthPctPerDay": 0.2, "daysToFull": null, "topConsumer": "/usr/local" }
+    ],
+    "i-hz-web-02": [
+      { "mount": "/var/log", "sizeGiB": 200, "usedGiB": 126.4, "usedPct": 63.2, "inodePct": 44, "growthPctPerDay": 1.7, "daysToFull": 21, "topConsumer": "/var/log/nginx/access.log" },
+      { "mount": "/", "sizeGiB": 100, "usedGiB": 55.8, "usedPct": 55.8, "inodePct": 9, "growthPctPerDay": 0.3, "daysToFull": null, "topConsumer": "/var/cache" }
+    ],
+    "i-hz-log-03": [
+      { "mount": "/var/log", "sizeGiB": 1000, "usedGiB": 941, "usedPct": 94.1, "inodePct": 87, "growthPctPerDay": 2.1, "daysToFull": 3, "topConsumer": "/var/log/collectd/raw" },
+      { "mount": "/data", "sizeGiB": 500, "usedGiB": 305, "usedPct": 61, "inodePct": 21, "growthPctPerDay": 0.8, "daysToFull": 49, "topConsumer": "/data/index" }
+    ],
+    "i-sh-app-04": [
+      { "mount": "/app/tmp", "sizeGiB": 300, "usedGiB": 233.7, "usedPct": 77.9, "inodePct": 63, "growthPctPerDay": 2.8, "daysToFull": 8, "topConsumer": "/app/tmp/export-batch" },
+      { "mount": "/", "sizeGiB": 100, "usedGiB": 38.6, "usedPct": 38.6, "inodePct": 7, "growthPctPerDay": 0.4, "daysToFull": null, "topConsumer": "/opt/app" }
+    ],
+    "i-sh-ci-05": [
+      { "mount": "/data", "sizeGiB": 1000, "usedGiB": 220, "usedPct": 22, "inodePct": 5, "growthPctPerDay": 0, "daysToFull": null, "topConsumer": "/data/runner-cache" }
+    ],
+    "i-sh-gpu-06": [
+      { "mount": "/ckpt", "sizeGiB": 2000, "usedGiB": 1646, "usedPct": 82.3, "inodePct": 3, "growthPctPerDay": 1.2, "daysToFull": 15, "topConsumer": "/ckpt/step-98000" },
+      { "mount": "/data", "sizeGiB": 4000, "usedGiB": 1872, "usedPct": 46.8, "inodePct": 17, "growthPctPerDay": 0.5, "daysToFull": 106, "topConsumer": "/data/dataset-v3" }
+    ],
+    "i-bj-backup-07": [
+      { "mount": "/backup", "sizeGiB": 8000, "usedGiB": 5936, "usedPct": 74.2, "inodePct": 2, "growthPctPerDay": 0.6, "daysToFull": 43, "topConsumer": "/backup/snapshot-2026-09" }
+    ]
+  },
+  "trends": {
+    "i-hz-log-03:/var/log": [
+      { "hour": "12-23 22:00", "usedPct": 89.2, "writtenGiB": 6.1 },
+      { "hour": "12-24 00:00", "usedPct": 89.9, "writtenGiB": 7.4 },
+      { "hour": "12-24 02:00", "usedPct": 90.5, "writtenGiB": 6.0 },
+      { "hour": "12-24 04:00", "usedPct": 91.1, "writtenGiB": 6.0 },
+      { "hour": "12-24 06:00", "usedPct": 91.6, "writtenGiB": 5.0 },
+      { "hour": "12-24 08:00", "usedPct": 92.4, "writtenGiB": 8.0 },
+      { "hour": "12-24 10:00", "usedPct": 92.9, "writtenGiB": 5.0 },
+      { "hour": "12-24 12:00", "usedPct": 93.3, "writtenGiB": 4.0 },
+      { "hour": "12-24 14:00", "usedPct": 93.6, "writtenGiB": 3.0 },
+      { "hour": "12-24 16:00", "usedPct": 93.8, "writtenGiB": 2.0 },
+      { "hour": "12-24 18:00", "usedPct": 94.0, "writtenGiB": 2.0 },
+      { "hour": "12-24 20:00", "usedPct": 94.1, "writtenGiB": 1.0 }
+    ],
+    "i-hz-db-01:/data": [
+      { "hour": "12-22 08:00", "usedPct": 84.1, "writtenGiB": 18.0 },
+      { "hour": "12-22 20:00", "usedPct": 84.9, "writtenGiB": 16.0 },
+      { "hour": "12-23 08:00", "usedPct": 85.8, "writtenGiB": 18.0 },
+      { "hour": "12-23 20:00", "usedPct": 86.6, "writtenGiB": 16.0 },
+      { "hour": "12-24 08:00", "usedPct": 87.5, "writtenGiB": 18.0 },
+      { "hour": "12-24 20:00", "usedPct": 88.4, "writtenGiB": 18.0 }
+    ],
+    "i-sh-app-04:/app/tmp": [
+      { "hour": "12-23 20:00", "usedPct": 61.2, "writtenGiB": 9.0 },
+      { "hour": "12-24 02:00", "usedPct": 66.4, "writtenGiB": 15.6 },
+      { "hour": "12-24 08:00", "usedPct": 71.0, "writtenGiB": 13.8 },
+      { "hour": "12-24 14:00", "usedPct": 75.3, "writtenGiB": 12.9 },
+      { "hour": "12-24 20:00", "usedPct": 77.9, "writtenGiB": 7.8 }
+    ],
+    "i-sh-gpu-06:/ckpt": [
+      { "hour": "12-20 00:00", "usedPct": 78.1, "writtenGiB": 42.0 },
+      { "hour": "12-21 00:00", "usedPct": 79.2, "writtenGiB": 44.0 },
+      { "hour": "12-22 00:00", "usedPct": 80.3, "writtenGiB": 44.0 },
+      { "hour": "12-23 00:00", "usedPct": 81.4, "writtenGiB": 44.0 },
+      { "hour": "12-24 00:00", "usedPct": 82.3, "writtenGiB": 36.0 }
+    ]
+  },
+  "bills": {
+    "2026-11": [
+      { "instanceId": "i-hz-db-01", "product": "ECS 云服务器", "regionId": "cn-hangzhou", "paidType": "subscription", "amount": 2180 },
+      { "instanceId": "i-hz-web-02", "product": "ECS 云服务器", "regionId": "cn-hangzhou", "paidType": "postpaid", "amount": 602 },
+      { "instanceId": "i-hz-log-03", "product": "ECS 云服务器", "regionId": "cn-hangzhou", "paidType": "postpaid", "amount": 561 },
+      { "instanceId": "i-hz-log-03", "product": "云盘", "regionId": "cn-hangzhou", "paidType": "postpaid", "amount": 300 },
+      { "instanceId": "i-sh-app-04", "product": "ECS 云服务器", "regionId": "cn-shanghai", "paidType": "postpaid", "amount": 1088 },
+      { "instanceId": "i-sh-ci-05", "product": "ECS 云服务器", "regionId": "cn-shanghai", "paidType": "postpaid", "amount": 1890 },
+      { "instanceId": "i-sh-gpu-06", "product": "GPU 实例", "regionId": "cn-shanghai", "paidType": "postpaid", "amount": 6120 },
+      { "instanceId": "i-sh-gpu-06", "product": "快照", "regionId": "cn-shanghai", "paidType": "postpaid", "amount": 240 },
+      { "instanceId": "i-bj-backup-07", "product": "对象存储", "regionId": "cn-beijing", "paidType": "postpaid", "amount": 402 }
+    ],
+    "2026-12": [
+      { "instanceId": "i-hz-db-01", "product": "ECS 云服务器", "regionId": "cn-hangzhou", "paidType": "subscription", "amount": 2180 },
+      { "instanceId": "i-hz-db-01", "product": "快照", "regionId": "cn-hangzhou", "paidType": "postpaid", "amount": 186 },
+      { "instanceId": "i-hz-web-02", "product": "ECS 云服务器", "regionId": "cn-hangzhou", "paidType": "postpaid", "amount": 640 },
+      { "instanceId": "i-hz-log-03", "product": "ECS 云服务器", "regionId": "cn-hangzhou", "paidType": "postpaid", "amount": 590 },
+      { "instanceId": "i-hz-log-03", "product": "云盘", "regionId": "cn-hangzhou", "paidType": "postpaid", "amount": 336 },
+      { "instanceId": "i-sh-app-04", "product": "ECS 云服务器", "regionId": "cn-shanghai", "paidType": "postpaid", "amount": 1120 },
+      { "instanceId": "i-sh-ci-05", "product": "ECS 云服务器", "regionId": "cn-shanghai", "paidType": "postpaid", "amount": 1980 },
+      { "instanceId": "i-sh-gpu-06", "product": "GPU 实例", "regionId": "cn-shanghai", "paidType": "postpaid", "amount": 6400 },
+      { "instanceId": "i-sh-gpu-06", "product": "快照", "regionId": "cn-shanghai", "paidType": "postpaid", "amount": 268 },
+      { "instanceId": "i-bj-backup-07", "product": "对象存储", "regionId": "cn-beijing", "paidType": "postpaid", "amount": 430 }
+    ]
+  },
+  "cleanupCatalog": {
+    "i-hz-log-03:/var/log:log": { "freedGiB": 214, "usedPctAfter": 72.7 },
+    "i-hz-db-01:/var/log:log": { "freedGiB": 61, "usedPctAfter": 41 },
+    "i-hz-db-01:/data:snapshot": { "freedGiB": 180, "usedPctAfter": 79.4 },
+    "i-hz-web-02:/var/log:log": { "freedGiB": 74, "usedPctAfter": 26.2 },
+    "i-sh-app-04:/app/tmp:tmp": { "freedGiB": 121, "usedPctAfter": 37.6 },
+    "i-sh-gpu-06:/ckpt:snapshot": { "freedGiB": 480, "usedPctAfter": 58.3 },
+    "i-bj-backup-07:/backup:snapshot": { "freedGiB": 1200, "usedPctAfter": 59.2 }
+  },
+  "throttle": { "perUserPerMin": 40, "burstEvery": 7 }
+}

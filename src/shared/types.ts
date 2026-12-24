@@ -12,6 +12,8 @@ export type TagRule =
 export type SuiteSpec = {
   key: SuiteKey;
   label: string;
+  /** 跑测发生在哪里：true = 本仓库自己的页面（keel 工单、运维对话），false/缺省 = 外部调用方推轨迹过来。 */
+  inRepo?: boolean;
   profiles: string[];
   metrics: string[];
   issueTypes: string[];
@@ -21,8 +23,20 @@ export type SuiteSpec = {
 
 export type TraceLevel = "info" | "ok" | "warn" | "bad";
 
+/** 失效类型由场景词表决定（见 server/suites.ts）：keel 只产前两类，运维对话场景会产到后面几类。 */
+export type KnownIssueType =
+  | "unsupported_claim"
+  | "instruction_violation"
+  | "entity_mismatch"
+  | "intent_drift"
+  | "sycophancy"
+  | "rag_missing"
+  | "tool_error"
+  | "api_error"
+  | "render_issue";
+
 export type Issue = {
-  type: "unsupported_claim" | "instruction_violation";
+  type: KnownIssueType | (string & {});
   span: string;
   label: string;
 };
@@ -155,12 +169,23 @@ export type TicketDetail = {
   events: TraceEvent[];
 };
 
+export type OpenApiError = { code: string; httpStatus: number; meaning: string; hint: string };
+
 export type ToolSpec = {
   name: string;
   title: string;
   description: string;
   write: boolean;
   schema: Record<string, unknown>;
+  /** builtin = 仓库里手写的契约；openapi = 从后端接口文档生成的契约。 */
+  source?: "builtin" | "openapi";
+  operationId?: string;
+  method?: string;
+  path?: string;
+  errors?: OpenApiError[];
+  /** 运行时注入、模型看不见的字段（幂等键、鉴权票）。 */
+  injected?: string[];
+  danger?: string;
 };
 
 export type EvalResult = {
@@ -305,4 +330,160 @@ export type SettingsView = {
   preBaseUrl: string;
   preModel: string;
   hasPreKey: boolean;
+};
+
+/* ---------- 运维对话域：Skill / 多端 / 流式 ---------- */
+
+export type ChatChannel = "web" | "h5" | "plugin";
+
+export const CHAT_CHANNELS: { id: ChatChannel; label: string; note: string }[] = [
+  { id: "web", label: "Web 主站", note: "控制台内嵌的对话侧栏" },
+  { id: "h5", label: "移动 H5", note: "值班同学手机上的窄屏入口" },
+  { id: "plugin", label: "浏览器插件", note: "任意页面划词唤起的面板" },
+];
+
+/** 对话轨迹事件：与工单运行的 TraceEvent 分开，两套账互不污染。 */
+export type ChatEventKind =
+  | "intent"
+  | "plan"
+  | "slot"
+  | "validation"
+  | "tool_result"
+  | "write"
+  | "idempotent"
+  | "chart"
+  | "draft"
+  | "critique"
+  | "revise"
+  | "reply"
+  | "chunk"
+  | "fallback"
+  | "error"
+  | "note";
+
+/** 纠正级别：L1 格式 L2 Schema L3 语义 L4 兜底，页面上要能数出来。 */
+export type RepairLevel = "L1" | "L2" | "L3" | "L4";
+
+export type ChatEvent = {
+  seq: number;
+  kind: ChatEventKind;
+  title: string;
+  detail?: string;
+  level: TraceLevel;
+  stage?: RepairLevel;
+  payload?: unknown;
+  at: string;
+};
+
+export type OpsChartPoint = {
+  label: string;
+  value: number;
+  pct?: number;
+  tone?: "ok" | "warn" | "bad";
+  hint?: string;
+};
+
+export type OpsChart = {
+  kind: "water-level" | "trend" | "cost";
+  title: string;
+  unit: string;
+  note?: string;
+  series: OpsChartPoint[];
+};
+
+export type OpsMetrics = RunMetrics & {
+  intentErrors: number;
+  gatewayFallbacks: number;
+  apiErrors: number;
+  throttled: number;
+  chunks: number;
+};
+
+export type OpsTurn = {
+  messageId: string;
+  sessionId: string;
+  channel: ChatChannel;
+  question: string;
+  skill: string | null;
+  reply: string;
+  draft: string;
+  chart: OpsChart | null;
+  metrics: OpsMetrics;
+  model: string;
+  degraded: boolean;
+  createdAt: string;
+  lastSeq: number;
+  events?: ChatEvent[];
+};
+
+export type OpsSession = {
+  id: string;
+  title: string;
+  channel: ChatChannel;
+  createdAt: string;
+  turns: OpsTurn[];
+};
+
+export type OpsOperationView = {
+  operationId: string;
+  tool: string;
+  title: string;
+  summary: string;
+  method: string;
+  path: string;
+  write: boolean;
+  danger?: string;
+  params: { name: string; in: string; required: boolean; type: string; description?: string }[];
+  injected: string[];
+  errors: string[];
+  responses: string[];
+};
+
+export type OpsSpecView = {
+  title: string;
+  version: string;
+  operations: OpsOperationView[];
+  tools: ToolSpec[];
+  errors: OpenApiError[];
+  problems: string[];
+};
+
+export type OpsTransport = "http" | "local";
+
+export type OpsStatus = {
+  transport: OpsTransport;
+  baseUrl: string;
+  checkedAt: string;
+  reachable: boolean;
+  detail: string;
+  operations: number;
+  errorCodes: OpenApiError[];
+};
+
+export type OpsAggregate = {
+  instanceId: string;
+  name?: string;
+  regionId?: string;
+  status?: string;
+  spec?: string;
+  paidType?: string;
+  owner?: string;
+  mounts: Record<string, unknown>[];
+  snapshotAt: string;
+  bill: { month: string; amount: number; items: Record<string, unknown>[] } | null;
+  idle: Record<string, unknown> | null;
+  fetchedVia: OpsTransport[];
+  notes: string[];
+};
+
+export type SkillView = {
+  id: string;
+  title: string;
+  summary: string;
+  steps: string[];
+  slots: { name: string; ask: string; required: boolean; from: string }[];
+  examples: string[];
+  danger: string;
+  operations: string[];
+  tools: ToolSpec[];
 };
